@@ -221,7 +221,10 @@ syntax. See each domain page for exact per-function behavior.
 - `stream::document_stream` borrows its input; `owning_document_stream` owns
   it. `stream_document` owns its per-document on-demand tape; string views
   refer into the stream input and stay valid while the document and input are
-  alive.
+  alive. Documents yielded by an `owning_document_stream` share ownership of
+  the stream's input storage, so they remain valid across stream moves,
+  move-assignment overwrites of the owning stream, and destruction of the
+  owning stream while the document is alive.
 - `json::builder` emits values directly into an `engine::builder` document
   arena while container frames and temporary entry, element, and key-byte
   buffers track pending state; `build()` finishes and transfers the document
@@ -235,6 +238,49 @@ syntax. See each domain page for exact per-function behavior.
   including a latched error, while keeping options.
 - `clean` and `validate` functions return new strings or counts and share no
   state between calls.
+
+### Caller-owned lifetime preconditions
+
+These preconditions are intentional parts of the contracts; the library does
+not retain or extend the referenced storage.
+
+- Borrowed input views must outlive the documents, handles, views, cursors,
+  and returned `std::string_view` values that refer into them: `parse_borrowed*`,
+  `ondemand::document`/`parse`, `lazy_document`, `stream::document_stream`/
+  `parse_many`, `lexer::cursor`, and `format_ondemand_parse` hooks. Owning
+  variants (`parse_owning`, `owning_document`, `owning_document_stream` and
+  its yielded documents) retain their input storage. Previously returned raw
+  `std::string_view` values from an `owning_document` must be reacquired after
+  moving it because short-string storage may relocate; yielded
+  `owning_document_stream` documents share input ownership with the stream.
+- Padded input entry points (`*_padded`, `dom::padded_string_view::borrow`)
+  require at least `64` readable bytes after the logical input size; the
+  padding contents are ignored. Plain `std::string_view` entry points never
+  read past `size()`.
+- `engine::builder::bind_source_external` requires the caller to keep the
+  external source alive and unmodified until the finished document is
+  destroyed. Views into the builder's own text arena and additional distinct
+  external sources are copied into the document text arena instead.
+- `parse_into`/`parse_into_borrowed` require the input view not to reference
+  storage owned by the output document being reused. Copy such views before
+  slot reuse.
+- Returned `std::string_view` values from documents, handles, reflection
+  conversions, and stream results must not outlive the owning document and
+  input; invalidated handles are safe to inspect, but previously returned raw
+  views are not rewritten or invalidated atomically. `lazy_scan` views and
+  cursors must not outlive their `lazy_document`; moves invalidate them
+  deterministically. Callbacks during lazy iteration must not move or destroy
+  the document.
+- `error_location_cache` requires `reset()` after in-place mutation or
+  rebinding of the same input buffer (including same-address, same-size
+  mutations).
+- Reflection `reflect_fields`/`reflect_bases` descriptor names must remain
+  valid for the duration of each conversion call, and `reflect_enum` tables
+  must remain stable for the process lifetime. `document_sink::consume` sees
+  each parsed document only for the duration of that call.
+- `json::stringify_to` accepts an `out` string that aliases reachable input
+  strings/views by serializing through a temporary buffer; other output
+  strings must not alias document storage that is mutated during the call.
 
 ### Thread safety
 

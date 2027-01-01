@@ -97,15 +97,21 @@ class stream_document {
   `path` is prefixed with `/<document-index>` (using a `/` separator even when
   the nested path/pointer has no leading `/`).
 - String views in results refer into the full stream input and stay valid while
-  the stream input and this document are alive.
+  the stream input and this document are alive. Documents yielded from an
+  `owning_document_stream` retain a shared reference to that stream's input
+  storage, so their views remain valid across moves and move-assignment
+  overwrites of the owning stream and across destruction of the owning stream
+  while the document is alive. Documents from a borrowing `document_stream`
+  remain subject to the caller-owned input lifetime.
 - `stream_document` is move-only and embeds `ondemand::document`. Move
-  construction transfers the document and its shared tape control to the
-  target; handles obtained from `document()`/`root()` before the move follow
-  the transferred storage to the target, and the moved-from `stream_document`
-  becomes invalid. Move assignment transfers source handles to the target and
-  deterministically invalidates handles that referred to the overwritten
-  target document (reachable handles report their invalid/empty defaults and
-  `object_lookup` reports `type_mismatch`/`expected object`).
+  construction transfers the document, its shared tape control, and any shared
+  input ownership to the target; handles obtained from `document()`/`root()`
+  before the move follow the transferred storage to the target, and the
+  moved-from `stream_document` becomes invalid. Move assignment transfers
+  source handles to the target and deterministically invalidates handles that
+  referred to the overwritten target document (reachable handles report their
+  invalid/empty defaults and `object_lookup` reports
+  `type_mismatch`/`expected object`).
 
 ## `class document_stream`
 
@@ -188,9 +194,12 @@ class document_stream {
 
 ## `class owning_document_stream`
 
-Owning counterpart of `document_stream`. The input string is kept in
+Owning counterpart of `document_stream`. The input string is kept in shared
 move-stable heap storage, so views and stream documents remain valid across
-moves of the owning stream.
+moves of the owning stream. Yielded stream documents retain a shared reference
+to the owning stream's input storage; they therefore survive move construction
+and move-assignment overwrites of the owning stream, and remain valid if the
+owning stream is destroyed while they are still alive.
 
 ```cpp
 class owning_document_stream {
@@ -222,7 +231,10 @@ class owning_document_stream {
 - `input()`/`size()`/`empty()` refer to the owned input. `stream()` exposes the
   underlying borrowing stream; `begin`/`end`/`next`/`at_end`/`failed`/
   `error`/`options` forward to it.
-- Move assignment transfers both storage and stream state.
+- Move assignment transfers both storage and stream state. Previously yielded
+  documents from the overwritten target keep the target's old input storage
+  alive through their shared reference, so their `source()`, `document()`, and
+  views remain valid.
 
 ## Free functions
 
@@ -276,8 +288,13 @@ using stream::stream_options;
   or use `owning_document_stream`.
 - A stream object is mutable single-pass state; do not call `next()`/advance
   iterators concurrently from multiple threads on the same stream. Separate
-  streams and parsed documents are independent. String views returned from
-  documents refer to the shared input; keep it alive for their lifetime.
+  streams and parsed documents are independent. For borrowing streams and
+  `parse_many`, string views and documents refer to the caller-owned input;
+  keep it alive and unmoved for their lifetime. For owning streams,
+  `stream_document` objects and the owning stream share ownership of the input
+  storage, so returned views stay valid while their document (or the owning
+  stream) remains alive; string_views returned by value still must not outlive
+  both the source `stream_document` and the owning stream's shared input.
 
 ## Module ABI and class layout
 
@@ -285,10 +302,12 @@ Stream classes embed on-demand document state, so they follow the project
 [module ABI and layout policy](../../architecture.md#module-abi-and-layout-policy)
 and are not binary-layout-stable:
 
-- `stream_document` embeds `ondemand::document`, so a layout change to
-  `ondemand::document` (including its shared tape-control metadata) changes
-  `stream_document`; handles obtained from a stream document retain that
-  shared control like other on-demand handles.
+- `stream_document` embeds `ondemand::document` and, for documents from an
+  owning stream, a shared input ownership handle, so a layout change to
+  `ondemand::document` (including its shared tape-control metadata) or the
+  shared input ownership field changes `stream_document`; handles obtained
+  from a stream document retain that shared control like other on-demand
+  handles.
 - `document_stream` stores `std::optional<stream_document>`, and
   `owning_document_stream` embeds `document_stream`; both inherit those layout
   changes transitively.

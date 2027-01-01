@@ -582,7 +582,7 @@ class builder {
   builder(const builder&) = delete;
   builder& operator=(const builder&) = delete;
   builder(builder&&) noexcept = default;
-  builder& operator=(builder&&) noexcept = default;
+  builder& operator=(builder&&) noexcept;
 
   // Containers and object keys.
   builder& begin_object() { return open_container(true); }
@@ -635,6 +635,23 @@ class builder {
   std::size_t depth() const noexcept { return stack_.size(); }
   const builder_options& options() const noexcept { return options_; }
 };
+
+inline builder& builder::operator=(builder&& other) noexcept {
+  if (this != &other) {
+    options_ = std::move(other.options_);
+    stack_ = std::move(other.stack_);
+    entries_ = std::move(other.entries_);
+    elements_ = std::move(other.elements_);
+    key_bytes_ = std::move(other.key_bytes_);
+    root_ = other.root_;
+    completed_ = std::move(other.completed_);
+    out_ = std::move(other.out_);
+    error_ = std::move(other.error_);
+    stable_error_ = other.stable_error_;
+    failed_ = other.failed_;
+  }
+  return *this;
+}
 
 inline builder& builder::key(std::string_view name) {
   if (failed_) {

@@ -203,7 +203,9 @@ Misuse and error codes:
   present. `depth()` is the number of open frames. Note a failed builder can
   have `empty()` true when no root value was emitted.
 - Builder is move-only; move construction/assignment transfer the in-progress
-  engine document and staging state. Keys/strings are owned by builder and
+  engine document and staging state. Self move assignment leaves the builder
+  unchanged; a moved-from builder remains valid but its state is unspecified
+  and `clear()` resets it for reuse. Keys/strings are owned by builder and
   document storage, so moved or destroyed input strings do not affect the
   builder.
 

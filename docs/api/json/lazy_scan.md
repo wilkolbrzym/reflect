@@ -295,6 +295,9 @@ engine::result<view> lazy_document::root() const noexcept;
   non-array views iterate zero items and succeed. Exceptions thrown by `fn`
   are never caught or retried: they propagate unchanged from both the cached
   and streaming paths, so an already-delivered member/element is not replayed.
+  A callback must not move or destroy the underlying `lazy_document`; those
+  operations require exclusive access and invalidate the active iteration's
+  cached state and child handles.
 - `count_elements()` drains and validates the complete container subtree,
   filling its child index, and returns its arity (`0` for scalars). It returns
   the canonical scanner error on malformed input.

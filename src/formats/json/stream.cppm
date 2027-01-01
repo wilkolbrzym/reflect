@@ -1074,13 +1074,15 @@ class stream_document {
   // directly into the yielded optional without an intermediate move.
   stream_document(ondemand::document&& doc, std::size_t index,
                   std::size_t offset, std::string_view full_source,
-                  std::uint32_t start_line, std::size_t start_line_start)
+                  std::uint32_t start_line, std::size_t start_line_start,
+                  std::shared_ptr<const std::string> input_owner = {})
       : document_(std::move(doc)),
         full_source_(full_source),
         index_(index),
         offset_(offset),
         start_line_(start_line),
-        start_line_start_(start_line_start) {}
+        start_line_start_(start_line_start),
+        input_owner_(std::move(input_owner)) {}
 
  private:
   friend class document_stream;
@@ -1151,6 +1153,11 @@ class stream_document {
   std::size_t offset_ = 0;
   std::uint32_t start_line_ = 1;
   std::size_t start_line_start_ = 0;
+  // Retains the owning stream's input storage when this document came from an
+  // owning_document_stream, so yielded documents stay valid across stream
+  // moves, move-assignment overwrites, and stream destruction. Null for
+  // borrowing streams, where the caller owns the input lifetime.
+  std::shared_ptr<const std::string> input_owner_;
 };
 
 // Lazy, move-only, single-pass stream over consecutive JSON values. The
@@ -1254,6 +1261,7 @@ class document_stream {
   document_stream& operator=(document_stream&& other) noexcept {
     if (this != &other) {
       input_ = other.input_;
+      input_owner_ = std::move(other.input_owner_);
       options_ = other.options_;
       state_ = other.state_;
       done_ = other.done_;
@@ -1400,10 +1408,12 @@ class document_stream {
     const std::size_t start_line_start = current_line_start_;
     detail::commit_frame(state_, options_.format, range.end);
     return next_type{std::in_place, std::in_place, std::move(*parsed), index,
-                     range.begin, input_, start_line, start_line_start};
+                     range.begin, input_, start_line, start_line_start,
+                     input_owner_};
   }
 
   std::string_view input_;
+  std::shared_ptr<const std::string> input_owner_;
   stream_options options_;
   detail::frame_state state_;
   bool done_ = false;
@@ -1423,8 +1433,10 @@ class owning_document_stream {
   owning_document_stream() = default;
   explicit owning_document_stream(std::string input,
                                   const stream_options& options = {})
-      : storage_(std::make_unique<std::string>(std::move(input))),
-        stream_(*storage_, options) {}
+      : storage_(std::make_shared<std::string>(std::move(input))),
+        stream_(*storage_, options) {
+    stream_.input_owner_ = storage_;
+  }
   owning_document_stream(owning_document_stream&&) noexcept = default;
   owning_document_stream& operator=(owning_document_stream&& other) noexcept {
     if (this != &other) {
@@ -1456,7 +1468,7 @@ class owning_document_stream {
   const stream_options& options() const noexcept { return stream_.options(); }
 
  private:
-  std::unique_ptr<std::string> storage_;
+  std::shared_ptr<std::string> storage_;
   document_stream stream_;
 };
 

@@ -351,7 +351,9 @@ class document {
   handle or view retains its previous contents; otherwise they retain that
   storage for the existing handles (invalidated as above) and parse into fresh
   storage. In both cases handles obtained after the call refer to the new
-  document.
+  document. The input view passed to `parse_into*` must not reference storage
+  owned by `out`; copy such views into independent storage before reusing the
+  slot.
 - Document storage uses 32-bit offsets; parser, scanner, and on-demand inputs
   larger than `uint32_t` byte offsets are rejected with `error_code::custom`
   and message `"input too large"`.
@@ -772,7 +774,13 @@ Semantics and caveats:
   still uses the document text arena. The caller must keep `source` alive and
   unmodified until the document is destroyed. Sources at or above the external
   offset threshold fall back to `bind_source` and are copied into the text
-  arena.
+  arena. Views that overlap the builder's own text arena are never stored as
+  the borrowed source: they fall back to `bind_source` and return an arena base
+  offset so later arena growth cannot dangle them. A document has one external
+  source; calling `bind_source_external` again with a different source view
+  also falls back to `bind_source`, leaving ranges already bound to the
+  previous external source intact. Repeating the identical externally stored
+  source view returns the flagged base again.
 - `make_double_range` creates a floating node whose `double` is lazily decoded
   from the bound text range on each `as_double()` read. Invalid, non-finite,
   or out-of-bounds ranges read as `0.0`. Negative zero keeps its sign.
