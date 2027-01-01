@@ -7,6 +7,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -32,7 +33,7 @@ std::string reference_decimal(T value) {
   } else {
     end = reflect::json::detail::write_double_decimal(buffer, value);
   }
-  return std::string(buffer, end);
+  return std::string(buffer, static_cast<std::size_t>(end - buffer));
 }
 
 template <class T>
@@ -42,7 +43,7 @@ std::string reference_to_chars(T value) {
   if (result.ec != std::errc{}) {
     fail("reference std::to_chars failed");
   }
-  return std::string(buffer, result.ptr);
+  return std::string(buffer, static_cast<std::size_t>(result.ptr - buffer));
 }
 
 template <class T>
