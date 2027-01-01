@@ -20,6 +20,9 @@ existing links and as a module coverage map.
   - [core/format.md](api/core/format.md) - `reflect.engine.format`
   - [format-api.md](api/format-api.md) - `reflect.format` unified format API
   - [core/simd.md](api/core/simd.md) - `reflect.simd`
+- BEVE format (experimental, 0.x):
+  - [api/beve.md](api/beve.md) - BEVE wire contract, parser, serializer, and
+    `reflect.beve.format` adapter
 - JSON format:
   - [json/README.md](api/json/README.md) - JSON overview and umbrella notes
   - [json/scanner.md](api/json/scanner.md) - `reflect.json.scanner`
@@ -43,10 +46,12 @@ existing links and as a module coverage map.
 
 The umbrella module is `reflect` (`import reflect;`), which exports
 `reflect.simd`, `reflect.engine`, `reflect.engine.reflection`,
-`reflect.engine.format`, `reflect.format`, and `reflect.json`. The
-`reflect.json` umbrella exports scanner, clean, on-demand, lazy scan, stream,
-validate, parser, float_format, serializer, reflection, builder, io, patch,
-pointer, dom, and format; `reflect.json.lexer` is imported directly.
+`reflect.engine.format`, `reflect.format`, `reflect.json`, and
+`reflect.beve`. The `reflect.json` umbrella exports scanner, clean, on-demand,
+lazy scan, stream, validate, parser, float_format, serializer, reflection,
+builder, io, patch, pointer, dom, and format; `reflect.json.lexer` is imported
+directly. The experimental `reflect.beve` umbrella exports parser, serializer,
+and format modules.
 
 | Module | Documentation |
 | --- | --- |
@@ -78,6 +83,10 @@ pointer, dom, and format; `reflect.json.lexer` is imported directly.
 | `reflect.json.stream` | [json/stream.md](api/json/stream.md) |
 | `reflect.json.validate` | [json/validate.md](api/json/validate.md) |
 | `reflect.json.format` | [format-api.md](api/format-api.md) |
+| `reflect.beve` | [beve.md](api/beve.md) |
+| `reflect.beve.parser` | [beve.md](api/beve.md) |
+| `reflect.beve.serializer` | [beve.md](api/beve.md) |
+| `reflect.beve.format` | [beve.md](api/beve.md) |
 
 The opt-in standalone ReflectSan C ABI static library target `reflectsan_rt`
 is documented in [api/sanitize.md](api/sanitize.md) under "C ABI runtime

@@ -8,7 +8,7 @@ not part of the Reflect API surface.
 All library code under `src/` is consumed through C++26 named modules. The
 umbrella module is `import reflect;`, which exports `reflect.simd`,
 `reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`,
-`reflect.format`, and `reflect.json`. A single format can also be imported directly, for example
+`reflect.format`, `reflect.json`, and `reflect.beve`. A single format can also be imported directly, for example
 `import reflect.json.scanner;` or `import reflect.json.ondemand;`.
 
 ## Contents
@@ -69,6 +69,11 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   parse/format and `resolve`/`find`/`contains` DOM lookup.
 - [DOM](json/dom.md): `reflect.json.dom` - padded input types and stateful DOM
   parser facade.
+
+### BEVE (experimental, 0.x)
+
+- [BEVE overview and wire contract](beve.md): `reflect.beve`,
+  `reflect.beve.parser`, `reflect.beve.serializer`, `reflect.beve.format`.
 
 The module-level compatibility entry point is
 [api-reference.md](../api-reference.md).

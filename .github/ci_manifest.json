@@ -151,7 +151,10 @@
         "stream",
         "validate"
       ],
-      "format: test-frontend": []
+      "format: test-frontend": [],
+      "format: beve": [
+        "beve"
+      ]
     },
     "engine_contract_suites": [
       "format"
@@ -498,6 +501,7 @@
       "build": true,
       "suites": [
         "api",
+        "beve",
         "builder",
         "clean",
         "dom",
@@ -521,6 +525,7 @@
       "build": true,
       "suites": [
         "api",
+        "beve",
         "builder",
         "clean",
         "dom",
@@ -544,6 +549,42 @@
       "build": true,
       "suites": [
         "simd"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/beve/parser.cppm",
+      "build": true,
+      "suites": [
+        "beve",
+        "format"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/beve/serializer.cppm",
+      "build": true,
+      "suites": [
+        "beve",
+        "format"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/beve/format.cppm",
+      "build": true,
+      "suites": [
+        "beve",
+        "format"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/beve/beve.cppm",
+      "build": true,
+      "suites": [
+        "beve",
+        "format"
       ],
       "scope": "core"
     },
@@ -722,6 +763,7 @@
       "build": true,
       "suites": [
         "api",
+        "beve",
         "builder",
         "clean",
         "dom",
@@ -1052,6 +1094,14 @@
       "build": true,
       "suites": [
         "api"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/beve/test_beve.cpp",
+      "build": true,
+      "suites": [
+        "beve"
       ],
       "scope": "tests"
     },

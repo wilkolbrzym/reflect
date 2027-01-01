@@ -25,6 +25,7 @@ target_sources(
     conformance/test_conformance.cpp
     conformance/test_json_corpus.cpp
     engine/test_format.cpp
+    beve/test_beve.cpp
     sanitize/test_sanitize.cpp
     sanitize/test_report_limits.cpp
     sanitize/test_runtime.cpp

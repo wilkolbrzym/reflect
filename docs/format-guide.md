@@ -106,6 +106,11 @@ render diagnostics with `reflect::engine::format_error(input, error)`.
 that implements these hooks and exercises parse, stringify, typed roundtrips,
 option forwarding, offsets, and concept rejection.
 
+`reflect.beve` is a production example of an experimental binary format
+frontend: `src/formats/beve/parser.cppm` materializes engine documents and
+`src/formats/beve/serializer.cppm` emits canonical bytes; its options, error
+model, and 0.x stability notes are documented in [api/beve.md](api/beve.md).
+
 ## Unified public facade and opt-in hooks
 
 The unified cross-format public API lives in `reflect.format`
