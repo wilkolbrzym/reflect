@@ -2170,32 +2170,49 @@ class document {
     position_cache_slot() noexcept = default;
     position_cache_slot(const position_cache_slot&) = delete;
     position_cache_slot& operator=(const position_cache_slot&) = delete;
-    position_cache_slot(position_cache_slot&& other) noexcept
-        : sequence(other.sequence.load(std::memory_order_relaxed)),
-          container_token(
-              other.container_token.load(std::memory_order_relaxed)),
-          inline_size(other.inline_size.load(std::memory_order_relaxed)),
-          overflow_tokens(std::move(other.overflow_tokens)) {
-      for (std::size_t index = 0; index < position_cache_inline; ++index) {
-        inline_tokens[index].store(
-            other.inline_tokens[index].load(std::memory_order_relaxed),
-            std::memory_order_relaxed);
-      }
-    }
-    position_cache_slot& operator=(position_cache_slot&& other) noexcept {
-      if (this != &other) {
+    position_cache_slot(position_cache_slot&& other) noexcept {
+      const std::uint32_t inline_count =
+          other.inline_size.load(std::memory_order_relaxed);
+      if (inline_count != 0 ||
+          other.container_token.load(std::memory_order_relaxed) !=
+              no_cache_token) {
         sequence.store(other.sequence.load(std::memory_order_relaxed),
                        std::memory_order_relaxed);
         container_token.store(
             other.container_token.load(std::memory_order_relaxed),
             std::memory_order_relaxed);
+        inline_size.store(inline_count, std::memory_order_relaxed);
         for (std::size_t index = 0; index < position_cache_inline; ++index) {
           inline_tokens[index].store(
               other.inline_tokens[index].load(std::memory_order_relaxed),
               std::memory_order_relaxed);
         }
-        inline_size.store(other.inline_size.load(std::memory_order_relaxed),
-                          std::memory_order_relaxed);
+      }
+      overflow_tokens = std::move(other.overflow_tokens);
+    }
+    position_cache_slot& operator=(position_cache_slot&& other) noexcept {
+      if (this != &other) {
+        const std::uint32_t inline_count =
+            other.inline_size.load(std::memory_order_relaxed);
+        if (inline_count != 0 ||
+            other.container_token.load(std::memory_order_relaxed) !=
+                no_cache_token) {
+          sequence.store(other.sequence.load(std::memory_order_relaxed),
+                         std::memory_order_relaxed);
+          container_token.store(
+              other.container_token.load(std::memory_order_relaxed),
+              std::memory_order_relaxed);
+          inline_size.store(inline_count, std::memory_order_relaxed);
+          for (std::size_t index = 0; index < position_cache_inline; ++index) {
+            inline_tokens[index].store(
+                other.inline_tokens[index].load(std::memory_order_relaxed),
+                std::memory_order_relaxed);
+          }
+        } else {
+          sequence.store(0, std::memory_order_relaxed);
+          container_token.store(no_cache_token, std::memory_order_relaxed);
+          inline_size.store(0, std::memory_order_relaxed);
+        }
         overflow_tokens = std::move(other.overflow_tokens);
       }
       return *this;
@@ -2940,9 +2957,9 @@ class object_lookup {
 
  private:
   template <std::size_t FixedSize>
-  bool key_matches(const scanner::token& key_token, const char* key_data,
-                   std::size_t key_size) const noexcept;
-  void advance() noexcept;
+  bool key_matches(const document* doc, const scanner::token& key_token,
+                   const char* key_data, std::size_t key_size) const noexcept;
+  void advance(const document* doc) noexcept;
   template <std::size_t FixedSize>
   engine::result<value> find_field_impl(const char* key_data,
                                         std::size_t key_size,
@@ -3250,7 +3267,17 @@ inline bool value::is_bool() const noexcept {
 }
 
 inline bool value::is_int64() const noexcept {
-  return type() == engine::kind::integer;
+  const scanner::token* const item = token();
+  if (item == nullptr || item->kind != scanner::token_kind::number) {
+    return false;
+  }
+  const document* const doc = ref_.doc();
+  if (doc == nullptr) {
+    return false;
+  }
+  const std::string_view text = doc->slice(*item);
+  std::int64_t parsed = 0;
+  return detail::parse_i64_ascii_short(text.data(), text.size(), parsed);
 }
 
 inline bool value::is_double() const noexcept {
@@ -4013,10 +4040,10 @@ inline object_lookup::object_lookup(const value& object) noexcept {
 }
 
 template <std::size_t FixedSize>
-inline bool object_lookup::key_matches(const scanner::token& key_token,
+inline bool object_lookup::key_matches(const document* doc,
+                                       const scanner::token& key_token,
                                        const char* key_data,
                                        std::size_t key_size) const noexcept {
-  const document* const doc = ref_.doc();
   if (doc == nullptr) {
     return false;
   }
@@ -4063,8 +4090,9 @@ inline bool object_lookup::key_matches(const scanner::token& key_token,
   return false;
 }
 
-REFLECT_ALWAYS_INLINE void object_lookup::advance() noexcept {
-  if (ref_.doc() == nullptr) {
+REFLECT_ALWAYS_INLINE void object_lookup::advance(
+    const document* doc) noexcept {
+  if (doc == nullptr) {
     cursor_ = nullptr;
     position_ = count_;
     return;
@@ -4128,11 +4156,11 @@ inline engine::result<value> object_lookup::find_field_impl(
         break;
       }
       const scanner::token* const matched = cursor_;
-      if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
-        advance();
+      if (key_matches<FixedSize>(doc, matched[0], key_data, key_size)) {
+        advance(doc);
         return value(doc, matched + 1);
       }
-      advance();
+      advance(doc);
     }
     if (unordered) {
       if (resume > first_) {
@@ -4140,11 +4168,11 @@ inline engine::result<value> object_lookup::find_field_impl(
         position_ = 0;
         while (cursor_ < resume && cursor_ + 1 < end_) {
           const scanner::token* const matched = cursor_;
-          if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
-            advance();
+          if (key_matches<FixedSize>(doc, matched[0], key_data, key_size)) {
+            advance(doc);
             return value(doc, matched + 1);
           }
-          advance();
+          advance(doc);
         }
       }
       cursor_ = end_;
