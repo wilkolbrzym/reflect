@@ -744,6 +744,35 @@ REFLECT_FLOAT_ALWAYS_INLINE formatted_decimal format_decimal_digits16(
 #endif
 }
 
+// Writes the significant decimal digits of a nonzero 8-digit significand
+// below 10**8, avoiding the multi-limb split.
+template <class Wide>
+REFLECT_FLOAT_ALWAYS_INLINE formatted_decimal format_decimal_digits8(
+    std::uint32_t value, char* buffer) noexcept {
+#if defined(__SSE2__)
+  const __m128i bcd = decimal_digits16(0U, value);
+  const std::uint32_t mask = static_cast<std::uint32_t>(_mm_movemask_epi8(
+      _mm_cmpgt_epi8(bcd, _mm_setzero_si128())));
+  const __m128i ascii = _mm_or_si128(bcd, _mm_set1_epi8('0'));
+#if defined(__GNUC__) || defined(__clang__)
+  __builtin_memcpy(buffer + 1, &ascii, sizeof(ascii));
+#else
+  std::memcpy(buffer + 1, &ascii, sizeof(ascii));
+#endif
+  if (mask == 0U) {
+    buffer[1] = '0';
+    return {buffer + 1, 1U, 0U};
+  }
+  const std::uint32_t lead =
+      static_cast<std::uint32_t>(std::countr_zero(mask));
+  const std::uint32_t last =
+      31U - static_cast<std::uint32_t>(std::countl_zero(mask));
+  return {buffer + 1 + lead, last - lead + 1U, 15U - last};
+#else
+  return format_decimal_digits<Wide>(value, buffer);
+#endif
+}
+
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
@@ -836,38 +865,12 @@ REFLECT_FLOAT_ALWAYS_INLINE bool use_fixed_format(std::uint32_t length,
   return exponent >= lower && exponent <= upper;
 }
 
-// Emits shortest significant digits. Callers handle fixed positive exponents
-// (exact integers), so this handles fixed negative exponents and scientific
-// notation.
-REFLECT_FLOAT_ALWAYS_INLINE char* emit_shortest(
+// Emits shortest significant digits in scientific notation.
+REFLECT_FLOAT_ALWAYS_INLINE char* emit_scientific(
     char* out, bool negative, const char* digits, std::uint32_t length,
     std::int32_t exponent) noexcept {
   *out = '-';
   out += negative ? 1U : 0U;
-  if (use_fixed_format(length, exponent)) {
-    if (exponent >= 0) {
-      copy_exact(out, digits, length);
-      out += length;
-      return write_zeros(out, static_cast<std::uint32_t>(exponent));
-    }
-    const std::int32_t leading =
-        exponent + static_cast<std::int32_t>(length) - 1;
-    if (leading < 0) {
-      const std::uint32_t zeros =
-          static_cast<std::uint32_t>(-leading - 1);
-      out[0] = '0';
-      out[1] = '.';
-      char* const target = write_zeros(out + 2, zeros);
-      copy_exact(target, digits, length);
-      return target + length;
-    }
-    const std::uint32_t split =
-        static_cast<std::uint32_t>(leading + 1);
-    copy_exact(out, digits, split);
-    out[split] = '.';
-    copy_exact(out + split + 1, digits + split, length - split);
-    return out + length + 1;
-  }
   const std::int32_t scientific_exponent =
       exponent + static_cast<std::int32_t>(length) - 1;
   out[0] = digits[0];
@@ -882,6 +885,31 @@ REFLECT_FLOAT_ALWAYS_INLINE char* emit_shortest(
   store4(exponent_out, entry.text);
   exponent_out[entry.length - 1U] = entry.text[entry.length - 1U];
   return exponent_out + entry.length;
+}
+
+// Emits shortest significant digits in fixed notation with a negative
+// exponent (fixed positive exponents are handled by the exact-integer path).
+REFLECT_FLOAT_ALWAYS_INLINE char* emit_fixed_negative(
+    char* out, bool negative, const char* digits, std::uint32_t length,
+    std::int32_t exponent) noexcept {
+  *out = '-';
+  out += negative ? 1U : 0U;
+  const std::int32_t leading =
+      exponent + static_cast<std::int32_t>(length) - 1;
+  if (leading < 0) {
+    const std::uint32_t zeros =
+        static_cast<std::uint32_t>(-leading - 1);
+    out[0] = '0';
+    out[1] = '.';
+    char* const target = write_zeros(out + 2, zeros);
+    copy_exact(target, digits, length);
+    return target + length;
+  }
+  const std::uint32_t split = static_cast<std::uint32_t>(leading + 1);
+  copy_exact(out, digits, split);
+  out[split] = '.';
+  copy_exact(out + split + 1, digits + split, length - split);
+  return out + length + 1;
 }
 
 template <class Wide>
@@ -925,8 +953,12 @@ inline char* write_double_impl(char* out, double value) noexcept {
           out += formatted.length;
           return write_zeros(out, static_cast<std::uint32_t>(exponent));
         }
-        return emit_shortest(out, negative, formatted.first, formatted.length,
-                             exponent);
+        if (use_fixed_format(formatted.length, exponent)) {
+          return emit_fixed_negative(out, negative, formatted.first,
+                                     formatted.length, exponent);
+        }
+        return emit_scientific(out, negative, formatted.first,
+                               formatted.length, exponent);
       }
     }
   }
@@ -955,7 +987,8 @@ inline char* write_double_impl(char* out, double value) noexcept {
     exponent = decimal.exponent +
                static_cast<std::int32_t>(formatted.trailing_zeros) + 1;
   }
-  if (use_fixed_format(length, exponent) && exponent >= 0) {
+  const bool fixed = use_fixed_format(length, exponent);
+  if (fixed && exponent >= 0) {
     std::int32_t e2;
     std::uint64_t m2;
     if (ieee_exponent == 0U) {
@@ -993,7 +1026,10 @@ inline char* write_double_impl(char* out, double value) noexcept {
     }
     return write_uint128<Wide>(out, exact);
   }
-  return emit_shortest(out, negative, first, length, exponent);
+  if (fixed) {
+    return emit_fixed_negative(out, negative, first, length, exponent);
+  }
+  return emit_scientific(out, negative, first, length, exponent);
 }
 
 template <class Wide>
@@ -1025,8 +1061,8 @@ inline char* write_float_impl(char* out, float value) noexcept {
         const std::uint64_t exact = static_cast<std::uint64_t>(m2 >> shift);
         char digits[24] = {};
         const formatted_decimal formatted =
-            format_decimal_digits32<Wide>(static_cast<std::uint32_t>(exact),
-                                          digits);
+            format_decimal_digits8<Wide>(static_cast<std::uint32_t>(exact),
+                                         digits);
         const std::uint32_t trailing = formatted.trailing_zeros;
         const std::int32_t exponent = static_cast<std::int32_t>(trailing);
         if (use_fixed_format(formatted.length, exponent) && exponent >= 0) {
@@ -1037,8 +1073,12 @@ inline char* write_float_impl(char* out, float value) noexcept {
           out += formatted.length;
           return write_zeros(out, static_cast<std::uint32_t>(exponent));
         }
-        return emit_shortest(out, negative, formatted.first, formatted.length,
-                             exponent);
+        if (use_fixed_format(formatted.length, exponent)) {
+          return emit_fixed_negative(out, negative, formatted.first,
+                                     formatted.length, exponent);
+        }
+        return emit_scientific(out, negative, formatted.first,
+                               formatted.length, exponent);
       }
     }
   }
@@ -1047,7 +1087,7 @@ inline char* write_float_impl(char* out, float value) noexcept {
 
   char digits[24] = {};
   const formatted_decimal formatted =
-      format_decimal_digits32<Wide>(
+      format_decimal_digits8<Wide>(
           static_cast<std::uint32_t>(decimal.significand), digits);
   const char* first = formatted.first;
   std::uint32_t length = formatted.length;
@@ -1068,7 +1108,8 @@ inline char* write_float_impl(char* out, float value) noexcept {
     exponent = decimal.exponent +
                static_cast<std::int32_t>(formatted.trailing_zeros) + 1;
   }
-  if (use_fixed_format(length, exponent) && exponent >= 0) {
+  const bool fixed = use_fixed_format(length, exponent);
+  if (fixed && exponent >= 0) {
     std::int32_t e2;
     std::uint32_t m2;
     if (ieee_exponent == 0U) {
@@ -1106,7 +1147,10 @@ inline char* write_float_impl(char* out, float value) noexcept {
     }
     return write_uint128<Wide>(out, exact);
   }
-  return emit_shortest(out, negative, first, length, exponent);
+  if (fixed) {
+    return emit_fixed_negative(out, negative, first, length, exponent);
+  }
+  return emit_scientific(out, negative, first, length, exponent);
 }
 
 inline char* write_double(char* out, double value) noexcept {
