@@ -2790,6 +2790,41 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       check_eq(stale_slice, std::string_view{"initial text"});
     }};
 
+// @test engine.value.handle_release_after_document_reset
+[[maybe_unused]] static const registrar test_engine_value_handle_release_after_document_reset{
+    "engine.value.handle_release_after_document_reset", [] {
+      value kept_root;
+      value kept_child;
+      value kept_copy;
+      document doc;
+      {
+        builder b;
+        const auto number = b.make_int64(41);
+        const auto text = b.make_string("kept");
+        const auto root = b.make_object({{"n", number}, {"text", text}});
+        doc = b.finish(root);
+        kept_root = doc.root();
+        kept_child = kept_root["n"];
+        kept_copy = kept_child;
+        check_eq(kept_copy.as_int64(), std::int64_t{41});
+      }
+      doc = document{};
+      check(!kept_root.valid(), "root handle invalid after reset");
+      check(!kept_child.valid(), "child handle invalid after reset");
+      check(!kept_copy.valid(), "copied handle invalid after reset");
+      check_eq(kept_child.as_int64(), std::int64_t{0});
+      kept_root = value{};
+      check(!kept_copy.valid(), "copy stays invalid after other releases");
+      kept_child = std::move(kept_copy);
+      check(!kept_child.valid(), "moved invalid handle stays invalid");
+      kept_child = value{};
+      builder fresh;
+      const auto marker = fresh.make_int64(9);
+      const document next =
+          fresh.finish(fresh.make_object({{"marker", marker}}));
+      check_eq(next.root()["marker"].as_int64(), std::int64_t{9});
+    }};
+
 // @test engine.value.checked_integer_and_container_getters
 [[maybe_unused]] static const registrar test_engine_value_checked_getters{
     "engine.value.checked_integer_and_container_getters", [] {
