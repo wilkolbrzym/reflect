@@ -13,14 +13,18 @@ provenance, and quarantine slice. When `REFLECTSAN_ENABLE` or
 Reflect-aware witness hooks compile only
 when `REFLECTSAN_WITNESS=ON`; normal builds do not import or run them. The
 optional `reflectsan` CLI builds only when `REFLECT_BUILD_TOOLS=ON` and
-provides deterministic `inspect`, `manifest`, `compile`, `run`, and `help`
-subcommands. The optional Clang compiler pass prototype builds only when
+provides deterministic `inspect`, `replay`, `manifest`, `compile`, `run`, and
+`help` subcommands. The optional Clang compiler pass prototype builds only when
 `REFLECTSAN_PLUGIN=clang` (default `OFF`), which requires LLVM 23 development
 headers and `clang++-23`, and does not change the `reflect` target or enable
-witness hooks. The full Clang check inventory beyond the implemented scalar
-integer arithmetic slice, automatic hook insertion, the GCC plugin, and
-CI/fuzz integration described in
-[../design/reflectsan.md](../design/reflectsan.md) remain proposed.
+witness hooks. The required sanitize matrix builds and runs the ReflectSan
+witness configuration for GCC 16 and Clang 23, and the opt-in
+`.github/workflows/reflectsan.yml` workflow runs full, fuzz, and witness jobs.
+The remaining proposed work described in
+[../design/reflectsan.md](../design/reflectsan.md) includes the full Clang
+check inventory beyond the implemented scalar integer arithmetic slice,
+automatic hook insertion, the GCC plugin, pass-to-runtime report and replay
+integration, and the full ASan/UBSan benchmark matrix.
 
 ## Modules and exports
 
@@ -152,16 +156,19 @@ outputs and writes the same four files under `<artifact_dir>/<sha256>/` as the
 module writer with the same staging, publication, and cleanup contract; error
 details are deterministic and exclude absolute paths.
 
-Tests are `tests/sanitize/reflectsan_rt_c_test.c`, a C11 executable linked
-only against `reflectsan_rt` to prove independent use without the module, and
-`tests/sanitize/reflectsan_rt_parity.cpp`, which compares ABI metadata, site
-tuples, manifest rows, compiled defaults, mode compatibility, parsed options,
-configuration errors, shadow state transitions, diagnostics, shadow cells,
-report state and renderers, replay options, command text, SHA-256, metadata,
-artifact file bytes, pure witness diagnostics, and witness hook state/report
-bytes against `reflect.sanitize.runtime`, `reflect.sanitize.core`, and
-`reflect.sanitize.shadow`. DOM and tape span witnesses remain in-process because
-their fixed-capacity C ABI representations are not yet defined.
+C ABI tests are `tests/sanitize/reflectsan_rt_c_test.c`, a C11 executable
+linked only against `reflectsan_rt` to prove independent use without the
+module, and `tests/sanitize/reflectsan_rt_parity.cpp`, which compares ABI
+metadata, site tuples, manifest rows, compiled defaults, mode compatibility,
+parsed options, configuration errors, shadow state transitions, diagnostics,
+shadow cells, report state and renderers, replay options, command text,
+SHA-256, metadata, artifact file bytes, pure witness diagnostics, and witness
+hook state/report bytes against `reflect.sanitize.runtime`,
+`reflect.sanitize.core`, and `reflect.sanitize.shadow`. Module, runtime,
+shadow, witness, report-limit, allocation-failure, and replay tests live
+under `tests/sanitize`, and CLI tests live under `tools/reflectsan`. DOM
+and tape span witnesses remain in-process because their fixed-capacity C ABI
+representations are not yet defined.
 
 `reflectsan_rt_witness_state` pairs the fixed report state with a monotonic
 `checks_checked` counter, `violations_seen`, `violation_seen`, and thread id 0.
