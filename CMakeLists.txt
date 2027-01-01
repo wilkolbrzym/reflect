@@ -134,6 +134,10 @@ set(REFLECT_MODULE_SOURCES
   src/formats/json/dom.cppm
   src/formats/json/format.cppm
   src/formats/json/json.cppm
+  src/formats/beve/parser.cppm
+  src/formats/beve/serializer.cppm
+  src/formats/beve/format.cppm
+  src/formats/beve/beve.cppm
   src/reflect.cppm
 )
 

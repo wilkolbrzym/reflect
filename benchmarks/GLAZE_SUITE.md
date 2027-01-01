@@ -32,7 +32,7 @@ run through one timing/verification harness on identical input bytes.
 | `simple_float_benchmark` float/double scalar parsing | adapted | `reflect::json::parse<T>` vs `glz::read_json` | Measures JSON scalar parsing, not Glaze's internal `from_chars` (Reflect has no public standalone `from_chars`). Inputs are the Glaze `to_chars` strings. |
 | `ordered_map_benchmark` | N/A | none | Reflect has no public ordered map container or hash-index API. |
 | `binary_search_benchmark` | N/A | none | Reflect has no hash-index/branchless lower-bound container API. |
-| `beve_variant_depth`, IP validation, HTTP benchmarks | N/A | none | Non-JSON format, validation, or networking functionality not provided by Reflect. |
+| `beve_variant_depth`, IP validation, HTTP benchmarks | N/A | none | Reflect provides an experimental BEVE document frontend (no variant-depth benchmark yet); validation and networking functionality is not provided. |
 
 ## Methodology
 

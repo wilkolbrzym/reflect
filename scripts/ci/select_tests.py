@@ -675,6 +675,7 @@ TEST_LABEL_MAP = {
     "tests/stream/test_stream.cpp": {"stream"},
     "tests/stream/test_validate.cpp": {"validate"},
     "tests/engine/test_format.cpp": {"format"},
+    "tests/beve/test_beve.cpp": {"beve"},
     "tests/sanitize/test_sanitize.cpp": {"sanitize"},
     "tests/sanitize/test_report_limits.cpp": {"sanitize"},
     "tests/sanitize/test_runtime.cpp": {"sanitize"},
@@ -737,6 +738,7 @@ FORMAT_LABEL_TESTS = {
     # The in-test second format frontend shares the engine contract suite and
     # has no production format-specific suites.
     "format: test-frontend": frozenset(),
+    "format: beve": frozenset({"beve"}),
 }
 ALL_FORMAT_SUITES = FORMAT_CONTRACT_SUITES | frozenset(
     suite
@@ -789,6 +791,8 @@ def _labels_for_file(path: str) -> tuple[bool, set[str]]:
         or path == "tools/CMakeLists.txt"
     ):
         return True, {"sanitize"}
+    if path.startswith("src/formats/beve/"):
+        return True, {"beve", "format"}
     if path.startswith("src/formats/json/scanner.cppm"):
         return True, {"scanner", "ondemand", "parser", "reflection"}
     if path.startswith("src/formats/json/ondemand.cppm"):

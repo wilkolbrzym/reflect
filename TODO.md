@@ -51,3 +51,13 @@ measurements are recorded in [CHANGELOG.md](CHANGELOG.md),
 
 - Format-specific CI labels for verifying format-agnostic engine boundaries:
   [#496](https://github.com/wilkolbrzym/reflect/issues/496).
+
+## Format policy
+
+- JSON remains the reference production frontend and the format contract
+  baseline. The BEVE frontend (`format: beve`) is experimental 0.x and opt-in;
+  it documents its deterministic wire encoding, parse options, and error model
+  in `docs/api/beve.md`.
+- No additional formats are scheduled. New format work requires explicit
+  scheduling, a completed format-guide checklist, deterministic tests, and
+  benchmark evidence before it is treated as supported.

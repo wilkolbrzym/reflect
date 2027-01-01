@@ -108,7 +108,8 @@ Label-driven CI rules:
   format-contract tests without forcing another format's suites. `format: json`
   selects the JSON format suites and engine contract tests;
   `format: test-frontend` selects the in-test second format frontend and shared
-  contract tests. Changes under `src/formats/<name>/` always include the engine
+  contract tests; `format: beve` selects the experimental BEVE suites and
+  engine contract tests. Changes under `src/formats/<name>/` always include the engine
   contract tests, and engine contract changes in `src/engine/format.cppm`,
   `src/engine/reflection.cppm`, and `src/format/format.cppm` select every
   format suite. Unknown or unsupported `format:*` labels are ignored with a
@@ -162,7 +163,7 @@ labels:
 | `type: bug`, `type: feature`, `type: experiment` | The kind of work. |
 | `area: json`, `area: parser`, `area: reflection` | The affected part. |
 | `area: simd`, `area: lexer`, `area: serializer`, `area: diagnostics` | Component areas. |
-| `format: json`, `format: test-frontend` | Format-scoped suites plus engine contract tests. |
+| `format: json`, `format: beve`, `format: test-frontend` | Format-scoped suites plus engine contract tests. |
 | `needs reflectsan` | Run the opt-in ReflectSan workflow for the pull request. |
 | `skip-changelog` | Omit the pull request from `CHANGELOG.md` and release notes. |
 | `todo` | Future work item or feature; pair with type and area labels. |

@@ -80,6 +80,11 @@
     "description": "JSON format suites plus shared engine format-contract tests."
   },
   {
+    "name": "format: beve",
+    "color": "5319e7",
+    "description": "Experimental BEVE format suites plus shared engine format-contract tests."
+  },
+  {
     "name": "format: test-frontend",
     "color": "5319e7",
     "description": "In-test second format frontend and shared engine format-contract tests."

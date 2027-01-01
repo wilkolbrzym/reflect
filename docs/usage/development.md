@@ -2,10 +2,11 @@
 
 ## Adding a format
 
-1. Create `src/formats/<name>/` with `scanner.cppm`, `ondemand.cppm`,
-   `parser.cppm`, `serializer.cppm`, `reflect.cppm`, and a `<name>.cppm`
-   umbrella; add an optional `clean.cppm` only if the format has deterministic
-   cleanup operations.
+1. Create `src/formats/<name>/` with `parser.cppm`, `serializer.cppm`,
+   `format.cppm`, and a `<name>.cppm` umbrella; add `scanner.cppm`,
+   `ondemand.cppm`, and `reflect.cppm` when the format supports those layers,
+   and an optional `clean.cppm` only if the format has deterministic cleanup
+   operations. `src/formats/beve/` is a minimal binary frontend example.
 2. Implement a format tag with ADL hooks `format_name`, `format_parse`,
    `format_stringify` (see `reflect.engine.format`), forwarding
    `parse_options` consistently and returning structured error codes.
@@ -14,7 +15,8 @@
 4. Add module files to the root `CMakeLists.txt`, export the umbrella through
    `src/reflect.cppm`, add tests under `tests/<domain>/` with
    `// @test <format>.*` markers, and add a benchmark registration.
-5. Register a `format: <name>` label in `.github/labels.json`,
+5. Register a `format: <name>` label in `.github/labels.json` (for example
+   `format: json` and `format: beve`),
    `scripts/ci/select_tests.py` (`FORMAT_LABEL_TESTS`), and
    `.github/ci_manifest.json` (`labels.format_suites`); the conformance check
    fails if a `src/formats/<name>/` directory has no matching label mapping.
