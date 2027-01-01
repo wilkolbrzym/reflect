@@ -449,37 +449,37 @@ inline decimal64 shortest_decimal32(std::uint32_t fraction_bits,
 inline constexpr std::uint32_t div10000_sig = 0xD1B71759U;
 
 // value / 100 for value < 10000.
-inline std::uint32_t div100(std::uint32_t value) noexcept {
+REFLECT_FLOAT_ALWAYS_INLINE std::uint32_t div100(std::uint32_t value) noexcept {
   return static_cast<std::uint32_t>(
       (static_cast<std::uint64_t>(value) * 5243ULL) >> 19U);
 }
 
 // value / 10000 for value < 100000000.
-inline std::uint32_t div10000(std::uint32_t value) noexcept {
+REFLECT_FLOAT_ALWAYS_INLINE std::uint32_t div10000(std::uint32_t value) noexcept {
   return static_cast<std::uint32_t>(
       (static_cast<std::uint64_t>(value) * div10000_sig) >> 45U);
 }
 
 // value / 100000000 for all 64-bit values.
 template <class Wide>
-inline std::uint64_t div100000000(std::uint64_t value) noexcept {
+REFLECT_FLOAT_ALWAYS_INLINE std::uint64_t div100000000(std::uint64_t value) noexcept {
   return static_cast<std::uint64_t>(
       (static_cast<Wide>(value) * 0xABCC77118461CEFDULL) >> 90U);
 }
 
-inline void store8(char* out, const char* source) noexcept {
+REFLECT_FLOAT_ALWAYS_INLINE void store8(char* out, const char* source) noexcept {
   std::memcpy(out, source, 8U);
 }
 
-inline void store4(char* out, const char* source) noexcept {
+REFLECT_FLOAT_ALWAYS_INLINE void store4(char* out, const char* source) noexcept {
   std::memcpy(out, source, 4U);
 }
 
-inline void store2(char* out, const char* source) noexcept {
+REFLECT_FLOAT_ALWAYS_INLINE void store2(char* out, const char* source) noexcept {
   std::memcpy(out, source, 2U);
 }
 
-inline void write_four_digits(char* out, std::uint32_t value) noexcept {
+REFLECT_FLOAT_ALWAYS_INLINE void write_four_digits(char* out, std::uint32_t value) noexcept {
   const std::uint32_t high = div100(value);
   const std::uint32_t low = value - high * 100U;
   out[0] = digit_pairs[high * 2U];
@@ -488,7 +488,7 @@ inline void write_four_digits(char* out, std::uint32_t value) noexcept {
   out[3] = digit_pairs[low * 2U + 1U];
 }
 
-inline void write_eight_digits(char* out, std::uint32_t value) noexcept {
+REFLECT_FLOAT_ALWAYS_INLINE void write_eight_digits(char* out, std::uint32_t value) noexcept {
   const std::uint32_t high = div10000(value);
   const std::uint32_t low = value - high * 10000U;
   write_four_digits(out, high);
@@ -496,7 +496,7 @@ inline void write_eight_digits(char* out, std::uint32_t value) noexcept {
 }
 
 // Copies exactly `count` bytes (1..17) using fixed-width overlapping stores.
-inline void copy_exact(char* out, const char* source,
+REFLECT_FLOAT_ALWAYS_INLINE void copy_exact(char* out, const char* source,
                        std::uint32_t count) noexcept {
   if (count >= 8U) {
     store8(out, source);
@@ -519,7 +519,7 @@ inline void copy_exact(char* out, const char* source,
   }
 }
 
-inline char* write_zeros(char* out, std::uint32_t count) noexcept {
+REFLECT_FLOAT_ALWAYS_INLINE char* write_zeros(char* out, std::uint32_t count) noexcept {
   static constexpr char zeros8[] = "00000000";
   static constexpr char zeros4[] = "0000";
   static constexpr char zeros2[] = "00";
@@ -676,6 +676,38 @@ REFLECT_FLOAT_ALWAYS_INLINE formatted_decimal format_decimal_digits(
 #endif
 }
 
+// Writes the significant decimal digits of a nonzero binary32 significand
+// below 10**9. The 32-bit division keeps the nine-digit conversion to one
+// multiply-based split before the shared sixteen-digit BCD conversion.
+template <class Wide>
+REFLECT_FLOAT_ALWAYS_INLINE formatted_decimal format_decimal_digits32(
+    std::uint32_t value, char* buffer) noexcept {
+#if defined(__SSE2__)
+  const std::uint32_t top = value / 100000000U;
+  const std::uint32_t low = value - top * 100000000U;
+  const __m128i bcd = decimal_digits16(top, low);
+  const std::uint32_t mask = static_cast<std::uint32_t>(_mm_movemask_epi8(
+      _mm_cmpgt_epi8(bcd, _mm_setzero_si128())));
+  const __m128i ascii = _mm_or_si128(bcd, _mm_set1_epi8('0'));
+#if defined(__GNUC__) || defined(__clang__)
+  __builtin_memcpy(buffer + 1, &ascii, sizeof(ascii));
+#else
+  std::memcpy(buffer + 1, &ascii, sizeof(ascii));
+#endif
+  if (mask == 0U) {
+    buffer[1] = '0';
+    return {buffer + 1, 1U, 0U};
+  }
+  const std::uint32_t lead =
+      static_cast<std::uint32_t>(std::countr_zero(mask));
+  const std::uint32_t last =
+      31U - static_cast<std::uint32_t>(std::countl_zero(mask));
+  return {buffer + 1 + lead, last - lead + 1U, 15U - last};
+#else
+  return format_decimal_digits<Wide>(value, buffer);
+#endif
+}
+
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
@@ -758,7 +790,7 @@ REFLECT_FLOAT_NOINLINE char* write_uint128(char* out, Wide value) noexcept {
   return low_end;
 }
 
-inline bool use_fixed_format(std::uint32_t length,
+REFLECT_FLOAT_ALWAYS_INLINE bool use_fixed_format(std::uint32_t length,
                              std::int32_t exponent) noexcept {
   const bool single = length == 1U;
   const std::int32_t lower =
@@ -936,7 +968,8 @@ inline char* write_float_impl(char* out, float value) noexcept {
         const std::uint64_t exact = static_cast<std::uint64_t>(m2 >> shift);
         char digits[24];
         const formatted_decimal formatted =
-            format_decimal_digits<Wide>(exact, digits);
+            format_decimal_digits32<Wide>(static_cast<std::uint32_t>(exact),
+                                          digits);
         const std::uint32_t trailing = formatted.trailing_zeros;
         const std::int32_t exponent = static_cast<std::int32_t>(trailing);
         if (use_fixed_format(formatted.length, exponent) && exponent >= 0) {
@@ -957,7 +990,8 @@ inline char* write_float_impl(char* out, float value) noexcept {
 
   char digits[24];
   const formatted_decimal formatted =
-      format_decimal_digits<Wide>(decimal.mantissa, digits);
+      format_decimal_digits32<Wide>(
+          static_cast<std::uint32_t>(decimal.mantissa), digits);
   const std::uint32_t trailing = formatted.trailing_zeros;
   const std::int32_t exponent =
       decimal.exponent + static_cast<std::int32_t>(trailing);
