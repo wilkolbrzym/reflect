@@ -135,5 +135,7 @@ vector parity tests. `tests/fuzz/fuzz_beve.cpp` is the Clang libFuzzer target
 covering parsing, option variants, DOM lookup, and serializer round-trips.
 `benchmarks/glaze_suite` includes `beve_parse_medium`, `beve_stringify_medium`,
 and `beve_roundtrip_medium` rows on identical Glaze-produced BEVE bytes with
-equal semantic/output checksums between Glaze v9.1.0 and Reflect. Full Glaze
-BEVE variant-depth benchmarks remain out of scope for this increment.
+equal semantic/output checksums between Glaze v9.1.0 and Reflect; these rows
+are smoke-verified in `benchmarks/GLAZE_SUITE.md` and run in the paired
+benchmark harness. Full Glaze BEVE variant-depth benchmarks and on-demand or
+stream frontends are not applicable to this document frontend increment.
