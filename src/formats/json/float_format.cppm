@@ -18,6 +18,17 @@ export module reflect.json.float_format;
 // shortest form so existing JSON bytes are preserved for doubles, while floats
 // use their own shortest form instead of being promoted.
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_FLOAT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_FLOAT_NOINLINE [[gnu::noinline]]
+#elif defined(_MSC_VER)
+#define REFLECT_FLOAT_ALWAYS_INLINE __forceinline
+#define REFLECT_FLOAT_NOINLINE __declspec(noinline)
+#else
+#define REFLECT_FLOAT_ALWAYS_INLINE inline
+#define REFLECT_FLOAT_NOINLINE
+#endif
+
 namespace reflect::json::detail::float_format {
 
 // Portable 128-bit unsigned integer for compilers without __int128. The
@@ -616,7 +627,7 @@ inline __m128i decimal_digits16(std::uint32_t hi, std::uint32_t lo) noexcept {
 // zeros removed. The SSE2 path converts sixteen digits at once and derives
 // both digit bounds from the packed nonzero mask.
 template <class Wide>
-[[gnu::always_inline]] inline formatted_decimal format_decimal_digits(
+REFLECT_FLOAT_ALWAYS_INLINE formatted_decimal format_decimal_digits(
     std::uint64_t value, char* buffer) noexcept {
 #if defined(__SSE2__)
   const std::uint64_t high = value / 100000000ULL;
@@ -718,7 +729,7 @@ inline char* write_u64(char* out, std::uint64_t value) noexcept {
 // Writes a 128-bit exact integer directly into `out`. Fixed-notation doubles
 // reach this with at most 22 decimal digits, so the high 64-bit limb is small.
 template <class Wide>
-[[gnu::noinline]] char* write_uint128(char* out, Wide value) noexcept {
+REFLECT_FLOAT_NOINLINE char* write_uint128(char* out, Wide value) noexcept {
   if (value <= static_cast<Wide>(UINT64_MAX)) {
     return write_u64<Wide>(out, static_cast<std::uint64_t>(value));
   }
@@ -760,7 +771,7 @@ inline bool use_fixed_format(std::uint32_t length,
 // Emits shortest significant digits. Callers handle fixed positive exponents
 // (exact integers), so this handles fixed negative exponents and scientific
 // notation.
-[[gnu::always_inline]] inline char* emit_shortest(
+REFLECT_FLOAT_ALWAYS_INLINE char* emit_shortest(
     char* out, bool negative, const char* digits, std::uint32_t length,
     std::int32_t exponent) noexcept {
   *out = '-';
