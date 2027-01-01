@@ -1664,10 +1664,39 @@ class document {
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
+  bool is_null() const noexcept;
+  bool is_bool() const noexcept;
+  bool is_int64() const noexcept;
+  bool is_integer() const noexcept;
+  bool is_double() const noexcept;
+  bool is_number() const noexcept;
+  bool is_string() const noexcept;
+  bool is_array() const noexcept;
+  bool is_object() const noexcept;
+  bool is_scalar() const noexcept;
+  std::optional<reflect::engine::number_type> number_type() const noexcept;
+  std::optional<reflect::engine::number_type> get_number_type() const noexcept;
+  bool is_number_type(reflect::engine::number_type expected) const noexcept;
+  bool is_negative() const noexcept;
+
+  bool as_bool() const noexcept;
+  std::int64_t as_int64() const noexcept;
+  double as_double() const noexcept;
+  std::string_view as_string() const noexcept;
+
   result<bool> get_bool() const;
   result<std::int64_t> get_int64() const;
+  result<std::int32_t> get_int32() const;
+  result<std::int16_t> get_int16() const;
+  result<std::int8_t> get_int8() const;
+  result<std::uint64_t> get_uint64() const;
+  result<std::uint32_t> get_uint32() const;
+  result<std::uint16_t> get_uint16() const;
+  result<std::uint8_t> get_uint8() const;
   result<double> get_double() const;
   result<std::string_view> get_string() const;
+  result<value> get_array() const;
+  result<value> get_object() const;
   std::string_view key_at(std::size_t index) const noexcept;
   std::optional<value> find(std::string_view key) const noexcept;
   array_view elements() const noexcept;
@@ -2140,18 +2169,35 @@ class value {
   double as_double() const noexcept;
   std::string_view as_string() const noexcept;
 
-  // Checked scalar accessors. Kind mismatches report type_mismatch with an
-  // empty path and messages "expected boolean", "expected integer",
-  // "expected number", or "expected string"; default and failed handles are
-  // null and therefore report type_mismatch. get_int64 requires kind::integer;
-  // get_double accepts integer or floating storage and reports
-  // number_out_of_range ("number out of range") for non-finite low-level
-  // values. All errors have offset, line, and column 0. get_string returns a
-  // view valid while the owning document is alive.
+  // Checked accessors. Kind mismatches report type_mismatch with an empty
+  // path and messages "expected boolean", "expected integer", "expected
+  // number", "expected string", "expected unsigned integer", "expected
+  // array", or "expected object"; default and failed handles are null and
+  // therefore report type_mismatch. get_int64 requires kind::integer;
+  // get_uint64 accepts non-negative integers and unsigned integer lexemes
+  // stored as lazy floating ranges (the DOM stores values above int64_t as
+  // floating); negative values other than the lexical "-0" and fractional or
+  // exponent lexemes report type_mismatch, and values above uint64_t report
+  // out_of_range ("integer out of range"). Narrow signed and unsigned
+  // getters range-check after get_int64/get_uint64 and report out_of_range
+  // ("integer out of range"). get_double accepts integer or floating storage
+  // and reports number_out_of_range ("number out of range") for non-finite
+  // low-level values. get_array and get_object return the checked handle.
+  // All errors have offset, line, and column 0. get_string returns a view
+  // valid while the owning document is alive.
   result<bool> get_bool() const;
   result<std::int64_t> get_int64() const;
+  result<std::int32_t> get_int32() const;
+  result<std::int16_t> get_int16() const;
+  result<std::int8_t> get_int8() const;
+  result<std::uint64_t> get_uint64() const;
+  result<std::uint32_t> get_uint32() const;
+  result<std::uint16_t> get_uint16() const;
+  result<std::uint8_t> get_uint8() const;
   result<double> get_double() const;
   result<std::string_view> get_string() const;
+  result<value> get_array() const;
+  result<value> get_object() const;
 
   std::size_t size() const noexcept;
   bool empty() const noexcept;
@@ -2484,6 +2530,33 @@ namespace detail {
     error_code code, std::string_view message) {
   return std::unexpected<error>{
       error{0, std::string{message}, code, 0, 0, {}}};
+}
+
+template <class Int>
+[[nodiscard]] inline result<Int> narrow_signed_integer(
+    result<std::int64_t> raw) {
+  if (!raw) {
+    return std::unexpected<error>{std::move(raw.error())};
+  }
+  if (*raw < static_cast<std::int64_t>(std::numeric_limits<Int>::min()) ||
+      *raw > static_cast<std::int64_t>(std::numeric_limits<Int>::max())) {
+    return checked_access_failure(error_code::out_of_range,
+                                  "integer out of range");
+  }
+  return static_cast<Int>(*raw);
+}
+
+template <class Int>
+[[nodiscard]] inline result<Int> narrow_unsigned_integer(
+    result<std::uint64_t> raw) {
+  if (!raw) {
+    return std::unexpected<error>{std::move(raw.error())};
+  }
+  if (*raw > static_cast<std::uint64_t>(std::numeric_limits<Int>::max())) {
+    return checked_access_failure(error_code::out_of_range,
+                                  "integer out of range");
+  }
+  return static_cast<Int>(*raw);
 }
 
 }  // namespace detail
@@ -2862,6 +2935,92 @@ inline result<std::string_view> value::get_string() const {
   return as_string();
 }
 
+inline result<std::uint64_t> value::get_uint64() const {
+  const auto* node = raw();
+  if (node != nullptr && node->type == kind::integer) {
+    if (node->data.integer < 0) {
+      return detail::checked_access_failure(error_code::type_mismatch,
+                                            "expected unsigned integer");
+    }
+    return static_cast<std::uint64_t>(node->data.integer);
+  }
+  if (node != nullptr && node->type == kind::floating && node->flag) {
+    const std::string_view text =
+        string_view_for(node->data.range.offset, node->data.range.length);
+    if (!text.empty() && text.front() == '-') {
+      if (text.size() == 2 && text[1] == '0') {
+        return std::uint64_t{0};
+      }
+      return detail::checked_access_failure(error_code::type_mismatch,
+                                            "expected unsigned integer");
+    }
+    if (!text.empty() && text.front() >= '0' && text.front() <= '9') {
+      bool digits_only = true;
+      for (const char c : text) {
+        if (c < '0' || c > '9') {
+          digits_only = false;
+          break;
+        }
+      }
+      if (digits_only) {
+        std::uint64_t parsed = 0;
+        const char* const begin = text.data();
+        const char* const end = begin + text.size();
+        const auto converted = std::from_chars(begin, end, parsed, 10);
+        if (converted.ec == std::errc{} && converted.ptr == end) {
+          return parsed;
+        }
+        if (converted.ec == std::errc::result_out_of_range) {
+          return detail::checked_access_failure(error_code::out_of_range,
+                                                "integer out of range");
+        }
+      }
+    }
+  }
+  return detail::checked_access_failure(error_code::type_mismatch,
+                                        "expected unsigned integer");
+}
+
+inline result<std::int32_t> value::get_int32() const {
+  return detail::narrow_signed_integer<std::int32_t>(get_int64());
+}
+
+inline result<std::int16_t> value::get_int16() const {
+  return detail::narrow_signed_integer<std::int16_t>(get_int64());
+}
+
+inline result<std::int8_t> value::get_int8() const {
+  return detail::narrow_signed_integer<std::int8_t>(get_int64());
+}
+
+inline result<std::uint32_t> value::get_uint32() const {
+  return detail::narrow_unsigned_integer<std::uint32_t>(get_uint64());
+}
+
+inline result<std::uint16_t> value::get_uint16() const {
+  return detail::narrow_unsigned_integer<std::uint16_t>(get_uint64());
+}
+
+inline result<std::uint8_t> value::get_uint8() const {
+  return detail::narrow_unsigned_integer<std::uint8_t>(get_uint64());
+}
+
+inline result<value> value::get_array() const {
+  if (!is_array()) {
+    return detail::checked_access_failure(error_code::type_mismatch,
+                                          "expected array");
+  }
+  return *this;
+}
+
+inline result<value> value::get_object() const {
+  if (!is_object()) {
+    return detail::checked_access_failure(error_code::type_mismatch,
+                                          "expected object");
+  }
+  return *this;
+}
+
 REFLECT_ALWAYS_INLINE std::size_t value::size() const noexcept {
   const auto* node = raw();
   if (node == nullptr) {
@@ -3046,6 +3205,81 @@ value document::operator[](I index) const noexcept {
   return (*this)[static_cast<std::size_t>(index)];
 }
 
+inline bool document::is_null() const noexcept {
+  return root().is_null();
+}
+
+inline bool document::is_bool() const noexcept {
+  return root().is_bool();
+}
+
+inline bool document::is_int64() const noexcept {
+  return root().is_int64();
+}
+
+inline bool document::is_integer() const noexcept {
+  return root().is_integer();
+}
+
+inline bool document::is_double() const noexcept {
+  return root().is_double();
+}
+
+inline bool document::is_number() const noexcept {
+  return root().is_number();
+}
+
+inline bool document::is_string() const noexcept {
+  return root().is_string();
+}
+
+inline bool document::is_array() const noexcept {
+  return root().is_array();
+}
+
+inline bool document::is_object() const noexcept {
+  return root().is_object();
+}
+
+inline bool document::is_scalar() const noexcept {
+  return root().is_scalar();
+}
+
+inline std::optional<reflect::engine::number_type> document::number_type()
+    const noexcept {
+  return root().number_type();
+}
+
+inline std::optional<reflect::engine::number_type> document::get_number_type()
+    const noexcept {
+  return root().number_type();
+}
+
+inline bool document::is_number_type(
+    reflect::engine::number_type expected) const noexcept {
+  return root().is_number_type(expected);
+}
+
+inline bool document::is_negative() const noexcept {
+  return root().is_negative();
+}
+
+inline bool document::as_bool() const noexcept {
+  return root().as_bool();
+}
+
+inline std::int64_t document::as_int64() const noexcept {
+  return root().as_int64();
+}
+
+inline double document::as_double() const noexcept {
+  return root().as_double();
+}
+
+inline std::string_view document::as_string() const noexcept {
+  return root().as_string();
+}
+
 inline result<bool> document::get_bool() const {
   return root().get_bool();
 }
@@ -3054,12 +3288,48 @@ inline result<std::int64_t> document::get_int64() const {
   return root().get_int64();
 }
 
+inline result<std::int32_t> document::get_int32() const {
+  return root().get_int32();
+}
+
+inline result<std::int16_t> document::get_int16() const {
+  return root().get_int16();
+}
+
+inline result<std::int8_t> document::get_int8() const {
+  return root().get_int8();
+}
+
+inline result<std::uint64_t> document::get_uint64() const {
+  return root().get_uint64();
+}
+
+inline result<std::uint32_t> document::get_uint32() const {
+  return root().get_uint32();
+}
+
+inline result<std::uint16_t> document::get_uint16() const {
+  return root().get_uint16();
+}
+
+inline result<std::uint8_t> document::get_uint8() const {
+  return root().get_uint8();
+}
+
 inline result<double> document::get_double() const {
   return root().get_double();
 }
 
 inline result<std::string_view> document::get_string() const {
   return root().get_string();
+}
+
+inline result<value> document::get_array() const {
+  return root().get_array();
+}
+
+inline result<value> document::get_object() const {
+  return root().get_object();
 }
 
 inline builder::builder() = default;
