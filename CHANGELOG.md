@@ -147,6 +147,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, tooling:** Docs: Align API status with implemented CLI and CI ([#589](https://github.com/wilkolbrzym/reflect/pull/589)).
 - **ci, tooling:** CI: Avoid duplicate benchmark step summaries ([#612](https://github.com/wilkolbrzym/reflect/pull/612)).
 - **ci, tooling:** CI: Extend determinism checks to C++ implementation units ([#581](https://github.com/wilkolbrzym/reflect/pull/581)).
+- **docs, json, performance, tests:** Performance: Replace handle refcounts with generation-tagged control slots ([#592](https://github.com/wilkolbrzym/reflect/pull/592)).
 
 ### Fixed
 
