@@ -20,6 +20,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, ci, docs, json, tests, tooling:** Add on-demand and stream framing adapters to reflect.format ([#228](https://github.com/wilkolbrzym/reflect/pull/228)).
 - **api, diagnostics, docs, json, serializer, tests:** Add write-option validation and error location helpers ([#600](https://github.com/wilkolbrzym/reflect/pull/600)).
 - **api, docs, json, tests:** Complete reflect.json.dom parser overload matrix ([#604](https://github.com/wilkolbrzym/reflect/pull/604)).
+- **api, docs, json, reflection, tests:** Complete checked-access forwarding parity for DOM and owning_document ([#603](https://github.com/wilkolbrzym/reflect/pull/603)).
 
 ### Changed
 
@@ -144,6 +145,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, docs, json, reflection, tests:** Performance: Reduce compile-time metadata evaluation ([#610](https://github.com/wilkolbrzym/reflect/pull/610)).
 - **api, docs, json, parser, tests:** Performance: Avoid duplicate member writes for nested DOM objects ([#613](https://github.com/wilkolbrzym/reflect/pull/613)).
 - **docs, tooling:** Docs: Align API status with implemented CLI and CI ([#589](https://github.com/wilkolbrzym/reflect/pull/589)).
+- **ci, tooling:** CI: Avoid duplicate benchmark step summaries ([#612](https://github.com/wilkolbrzym/reflect/pull/612)).
 
 ### Fixed
 
