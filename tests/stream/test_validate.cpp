@@ -1967,3 +1967,122 @@ void expect_validate_many_error(
                         "long single line"),
                1U);
     }};
+
+// @test validate.direct_limits_and_depth_guard
+[[maybe_unused]] static const registrar test_validate_direct_limits_and_depth{
+    "validate.direct_limits_and_depth_guard", [] {
+      const auto same = [](std::string_view input, const parse_options& options,
+                           std::string_view what) {
+        const auto reference = reflect::json::scanner::build(input, options);
+        const auto result = validate(input, options);
+        if (reference.has_value() != result.has_value()) {
+          fail(std::string{what} + " validity mismatch");
+        }
+        if (reference) {
+          check(is_valid(input, options), "direct path is_valid valid");
+          return;
+        }
+        const error& expected = reference.error();
+        const error& actual = result.error();
+        if (actual.offset != expected.offset || actual.code != expected.code ||
+            actual.line != expected.line ||
+            actual.column != expected.column ||
+            std::string_view{actual.message} != expected.message ||
+            std::string_view{actual.path} != expected.path) {
+          fail(std::string{what} + " diagnostic mismatch: got " +
+               reflect::test::describe(actual) + " expected " +
+               reflect::test::describe(expected));
+        }
+        check(!is_valid(input, options), "direct path is_valid invalid");
+      };
+
+      // Documents above the historical tiny limit use the direct validator
+      // and must match the scanner on valid and invalid inputs.
+      std::string large;
+      large.reserve(4096);
+      large.push_back('[');
+      for (int index = 0; index < 48; ++index) {
+        if (index != 0) {
+          large.push_back(',');
+        }
+        large += "{\"id\":";
+        large += std::to_string(index);
+        large += ",\"name\":\"user-";
+        large += std::to_string(index);
+        large += "\",\"text\":\"";
+        large.append(static_cast<std::size_t>(index % 40) + 1U, 'a');
+        if (index % 5 == 0) {
+          large += "\\\"q\\\"\\n\\u20ac";
+        } else if (index % 5 == 1) {
+          large += "\xC3\xA9\xE2\x82\xAC";
+        }
+        large += "\",\"value\":";
+        large += (index % 2 == 0) ? "true" : "-12.5e+2";
+        large.push_back('}');
+      }
+      large.push_back(']');
+      check(large.size() > std::size_t{2048}, "large direct input size");
+      same(large, parse_options{}, "large direct valid");
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+      check_eq(count_ok(validate_many(large + "\n" + large + "\n", newline),
+                        "large ndjson direct"),
+               2U);
+
+      for (const std::size_t length :
+           {std::size_t{7}, std::size_t{8}, std::size_t{9},
+            std::size_t{15}, std::size_t{16}, std::size_t{17},
+            std::size_t{31}, std::size_t{32}, std::size_t{33},
+            std::size_t{63}, std::size_t{64}, std::size_t{65},
+            std::size_t{127}, std::size_t{128}, std::size_t{129}}) {
+        std::string value(length, 's');
+        value += "\\\"tail\\u00e9";
+        const std::string valid_doc = "{\"payload\":\"" + value + "\"}";
+        same(valid_doc, parse_options{}, "string scan length parity");
+        value[3] = '\x01';
+        const std::string invalid_doc = "{\"payload\":\"" + value + "\"}";
+        same(invalid_doc, parse_options{}, "string scan control parity");
+      }
+
+      // Recursion is bounded in the direct validator: deep documents fall
+      // back to the scanner path with identical diagnostics and acceptance.
+      const auto nest_arrays = [](std::size_t depth) {
+        return std::string(depth, '[') + "1" + std::string(depth, ']');
+      };
+      for (const std::size_t depth : {std::size_t{256}, std::size_t{257},
+                                      std::size_t{300}, std::size_t{512}}) {
+        const std::string nested = nest_arrays(depth);
+        same(nested, parse_options{}, "depth boundary parity");
+        check(is_valid(nested), "depth boundary accepted");
+      }
+      const std::string too_deep = nest_arrays(513);
+      same(too_deep, parse_options{}, "depth 513 parity");
+      parse_options shallow;
+      shallow.max_depth = 300;
+      same(nest_arrays(257), shallow, "shallow depth boundary parity");
+      same(nest_arrays(300), shallow, "shallow depth exact parity");
+      same(nest_arrays(301), shallow, "shallow depth exceeded parity");
+
+      const std::string deep_invalid =
+          std::string(300, '[') + "01" + std::string(300, ']');
+      same(deep_invalid, parse_options{}, "deep invalid fallback parity");
+
+      std::string long_line = "{\"s\":\"items:";
+      long_line.append(600U, 'x');
+      long_line += "\"}";
+      check_eq(count_ok(validate_many(long_line + "\n" + long_line + "\n",
+                                      newline),
+                        "long line direct count"),
+               2U);
+      std::string bad_line = "{\"s\":\"items:";
+      bad_line.append(600U, 'x');
+      bad_line += "\\q\"}";
+      const std::size_t escape_offset = bad_line.find("\\q");
+      expect_validate_many_error(
+          validate_many(bad_line + "\n", newline), escape_offset,
+          error_code::invalid_escape, 1,
+          static_cast<std::uint32_t>(escape_offset + 1U), "/0",
+          "invalid escape sequence", "long line invalid escape");
+      const std::string whitespace_only(1024U, ' ');
+      same(whitespace_only, parse_options{}, "large whitespace parity");
+    }};
