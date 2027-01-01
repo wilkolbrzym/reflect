@@ -4,6 +4,24 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 
 ## Unreleased
 
+### Added
+
+- **api, build, ci, docs, json, parser, serializer, tests, tooling:** Design ReflectSan and add opt-in runtime, hooks, and tooling ([#84](https://github.com/wilkolbrzym/reflect/pull/84)).
+- **api, docs, json, parser, tests, tooling:** Add decode and builder witness hooks ([#180](https://github.com/wilkolbrzym/reflect/pull/180)).
+- **api, docs, json, tests, tooling:** Add mark history witness and C ABI witness hooks ([#216](https://github.com/wilkolbrzym/reflect/pull/216)).
+- **api, build, ci, docs, json, tests, tooling:** Add JSON Pointer token and lookup API ([#242](https://github.com/wilkolbrzym/reflect/pull/242)).
+- **api, docs, json, reflection, tests:** Add checked value accessors and JSON pointer builders ([#226](https://github.com/wilkolbrzym/reflect/pull/226)).
+- **build, ci, docs, tests, tooling:** Add optional Clang pass plugin prototype ([#217](https://github.com/wilkolbrzym/reflect/pull/217)).
+- **build, ci, docs, tests, tooling:** Extend Clang pass prototype to signed overflow and shifts ([#235](https://github.com/wilkolbrzym/reflect/pull/235)).
+- **api, build, ci, docs, json, parser, performance, tests, tooling:** Add padded input types and stateful DOM parser facade ([#214](https://github.com/wilkolbrzym/reflect/pull/214)).
+- **api, ci, docs, json, tests, tooling:** Add on-demand JSON Pointer queries and token-sequence setters ([#305](https://github.com/wilkolbrzym/reflect/pull/305)).
+- **api, docs, json, reflection, tests:** Add DOM iteration views and diagnostic helpers ([#211](https://github.com/wilkolbrzym/reflect/pull/211)).
+- **api, build, ci, docs, json, tests, tooling:** Add unified cross-format facade over engine format contract ([#213](https://github.com/wilkolbrzym/reflect/pull/213)).
+- **api, build, ci, docs, json, tests, tooling:** Add on-demand and stream framing adapters to reflect.format ([#228](https://github.com/wilkolbrzym/reflect/pull/228)).
+- **api, diagnostics, docs, json, serializer, tests:** Add write-option validation and error location helpers ([#600](https://github.com/wilkolbrzym/reflect/pull/600)).
+- **api, docs, json, tests:** Complete reflect.json.dom parser overload matrix ([#604](https://github.com/wilkolbrzym/reflect/pull/604)).
+- **api, docs, json, reflection, tests:** Complete checked-access forwarding parity for DOM and owning_document ([#603](https://github.com/wilkolbrzym/reflect/pull/603)).
+
 ### Changed
 
 - **serializer, simd, tests:** Performance: Use AVX2 plain-run scan in string escaping ([#81](https://github.com/wilkolbrzym/reflect/pull/81)).
@@ -11,6 +29,200 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci:** CI: Grant auto-label workflow pull request write permission ([#92](https://github.com/wilkolbrzym/reflect/pull/92)).
 - **json, performance, tests:** Performance: Dispatch long string scans to SIMD ([#94](https://github.com/wilkolbrzym/reflect/pull/94)).
 - **docs, repo:** Docs: Treat automated review comments as advisory ([#99](https://github.com/wilkolbrzym/reflect/pull/99)).
+- **ci, docs, repo:** Docs: Open pull requests when starting work on issues ([#101](https://github.com/wilkolbrzym/reflect/pull/101)).
+- **json, parser, performance, simd:** Performance: Accelerate string and number validation ([#80](https://github.com/wilkolbrzym/reflect/pull/80)).
+- **ci, docs, tests, tooling:** CI: Configure review-only CodeRabbit guidance and advisory review policy ([#100](https://github.com/wilkolbrzym/reflect/pull/100)).
+- **ci, json, performance, tests, tooling:** Performance: Bench: add deterministic JSON Patch benchmark coverage ([#83](https://github.com/wilkolbrzym/reflect/pull/83)).
+- **json, parser, tests:** Performance: Reduce DOM duplicate key scans and integer digit work ([#102](https://github.com/wilkolbrzym/reflect/pull/102)).
+- **performance, serializer, tests:** Performance: Audit stringify and clean throughput ([#103](https://github.com/wilkolbrzym/reflect/pull/103)).
+- **docs, json, performance, tests:** Performance: Cache object lookups and positional indexing ([#104](https://github.com/wilkolbrzym/reflect/pull/104)).
+- **json, performance, tests:** Performance: Streamline lazy on-demand scan pipeline ([#105](https://github.com/wilkolbrzym/reflect/pull/105)).
+- **ci, docs, tests, tooling:** CI: Add fail-closed CI gate, manifest, and adaptive test budgets ([#108](https://github.com/wilkolbrzym/reflect/pull/108)).
+- **simd, tests:** Performance: Optimize AVX2 scanning kernels ([#110](https://github.com/wilkolbrzym/reflect/pull/110)).
+- **performance, serializer, tests:** Performance: Scan escaped strings and keys with SIMD ([#111](https://github.com/wilkolbrzym/reflect/pull/111)).
+- **json, performance, tests:** Performance: Optimize minify, prune, shape, and canonical paths ([#113](https://github.com/wilkolbrzym/reflect/pull/113)).
+- **json, performance, tests:** Performance: Optimize stream and validation throughput ([#114](https://github.com/wilkolbrzym/reflect/pull/114)).
+- **ci, docs, tests, tooling:** CI: Wire adaptive fuzz and stress budgets into workflows ([#126](https://github.com/wilkolbrzym/reflect/pull/126)).
+- **api, json, performance, tests:** Performance: Optimize arena growth for large documents ([#115](https://github.com/wilkolbrzym/reflect/pull/115)).
+- **json, lexer, tests:** Performance: Optimize lexer scanning throughput ([#116](https://github.com/wilkolbrzym/reflect/pull/116)).
+- **json, performance, tests:** Performance: Optimize merge, pretty, and prune fallback paths ([#133](https://github.com/wilkolbrzym/reflect/pull/133)).
+- **json, performance, reflection, tests:** Performance: Reduce typed conversion and builder allocation overhead ([#119](https://github.com/wilkolbrzym/reflect/pull/119)).
+- **api, json, performance, tests:** Performance: Streamline JSON Patch conversion and diff hot paths ([#125](https://github.com/wilkolbrzym/reflect/pull/125)).
+- **ci, docs:** Docs: Remove CodeRabbit configuration and references ([#165](https://github.com/wilkolbrzym/reflect/pull/165)).
+- **docs, json, tests:** Tests: Expand stream and validation edge coverage ([#162](https://github.com/wilkolbrzym/reflect/pull/162)).
+- **ci, docs, tests, tooling:** CI: Calibrate adaptive budgets and verify timeout wiring ([#158](https://github.com/wilkolbrzym/reflect/pull/158)).
+- **ci, docs, tooling:** CI: Make canary cadence and release kind configurable ([#170](https://github.com/wilkolbrzym/reflect/pull/170)).
+- **ci, repo:** Chore: Add todo: later deferred-work label ([#188](https://github.com/wilkolbrzym/reflect/pull/188)).
+- **numbers, simd, tests:** Performance: Streamline integer parsing and dispatch kernels ([#128](https://github.com/wilkolbrzym/reflect/pull/128)).
+- **docs:** Docs: Document reflection depth and file IO limits ([#190](https://github.com/wilkolbrzym/reflect/pull/190)).
+- **build, json, tests:** Build: Support 32-bit x86 SSE2 build and tests ([#189](https://github.com/wilkolbrzym/reflect/pull/189)).
+- **json, performance, tests:** Performance: Streamline stage1 and stage2 hot paths ([#129](https://github.com/wilkolbrzym/reflect/pull/129)).
+- **docs, performance:** Docs: Refresh performance snapshot for 2026-12-24 ([#195](https://github.com/wilkolbrzym/reflect/pull/195)).
+- **performance, serializer, tests:** Performance: Streamline serializer number and formatting hot paths ([#131](https://github.com/wilkolbrzym/reflect/pull/131)).
+- **json, performance, tests:** Performance: Streamline stream and validation hot paths ([#135](https://github.com/wilkolbrzym/reflect/pull/135)).
+- **json, parser, tests:** Performance: Streamline DOM parser hot paths ([#121](https://github.com/wilkolbrzym/reflect/pull/121)).
+- **docs, json, performance, tests:** Performance: Streamline lookup and traversal caches ([#123](https://github.com/wilkolbrzym/reflect/pull/123)).
+- **ci, docs, tests, tooling:** CI: Schedule canary releases hourly with main-move recovery ([#209](https://github.com/wilkolbrzym/reflect/pull/209)).
+- **json, performance, serializer, simd, tests:** Performance: Optimize string escape scanning and writing ([#225](https://github.com/wilkolbrzym/reflect/pull/225)).
+- **json, tests:** Performance: Streamline JSON Patch conversion and diff hot paths ([#238](https://github.com/wilkolbrzym/reflect/pull/238)).
+- **json, lexer, tests:** Performance: Streamline lexer scanning hot paths ([#239](https://github.com/wilkolbrzym/reflect/pull/239)).
+- **json, reflection, tests:** Performance: Streamline reflected conversion hot paths ([#241](https://github.com/wilkolbrzym/reflect/pull/241)).
+- **api, json, numbers, parser, performance, tests:** Performance: Add fast decimal double parser with Eisel-Lemire scaling ([#222](https://github.com/wilkolbrzym/reflect/pull/222)).
+- **build, ci, docs, json, parser, simd, tests, tooling:** Tests: Exercise compiled AVX2 scanner and parser fast paths ([#183](https://github.com/wilkolbrzym/reflect/pull/183)).
+- **json, tests:** Performance: Streamline JSON Patch diff and apply hot paths ([#249](https://github.com/wilkolbrzym/reflect/pull/249)).
+- **json, reflection, tests:** Performance: Streamline reflected parse and conversion paths ([#251](https://github.com/wilkolbrzym/reflect/pull/251)).
+- **api, docs, json, performance, tests:** Performance: Add ordered object lookup cursor ([#187](https://github.com/wilkolbrzym/reflect/pull/187)).
+- **json, tests:** Performance: Streamline typed JSON builder construction and file IO paths ([#261](https://github.com/wilkolbrzym/reflect/pull/261)).
+- **json, reflection, tests:** Performance: Reduce inherited object extraction allocations and key scans ([#260](https://github.com/wilkolbrzym/reflect/pull/260)).
+- **json, tests:** Performance: Apply JSON Patch directly over engine values ([#262](https://github.com/wilkolbrzym/reflect/pull/262)).
+- **json, lexer, tests:** Performance: Fix DOM parse layout regression from lexer scan changes ([#259](https://github.com/wilkolbrzym/reflect/pull/259)).
+- **api, docs, json, performance, tests:** Performance: Trim parse overhead and hot field access paths ([#245](https://github.com/wilkolbrzym/reflect/pull/245)).
+- **docs, json, performance, simd, tests, unicode:** Performance: Add SIMD UTF-8 validation kernel and scanner integration ([#218](https://github.com/wilkolbrzym/reflect/pull/218)).
+- **ci, docs, tests, tooling:** CI: Wire ReflectSan witness budgets and align sanitize plans ([#204](https://github.com/wilkolbrzym/reflect/pull/204)).
+- **build, json, performance, tests:** Performance: Add tiny-document fast paths and streamline streaming validation ([#299](https://github.com/wilkolbrzym/reflect/pull/299)).
+- **build, ci, docs, tests, tooling:** CI: Add opt-in ReflectSan full/fuzz workflow and calibrate budgets ([#224](https://github.com/wilkolbrzym/reflect/pull/224)).
+- **api, json, parser, performance, tests:** Performance: Reduce small-document parse latency and avoid large-document probes ([#309](https://github.com/wilkolbrzym/reflect/pull/309)).
+- **docs, json, performance, tests:** Performance: Reuse mutable array and object slots for JSON Patch edits ([#310](https://github.com/wilkolbrzym/reflect/pull/310)).
+- **ci, tests:** CI: Instrument fuzz targets for libFuzzer coverage ([#316](https://github.com/wilkolbrzym/reflect/pull/316)).
+- **api, build, ci, docs, json, parser, performance, tests, tooling:** Performance: Add borrowed DOM parse and reusable parse buffers ([#229](https://github.com/wilkolbrzym/reflect/pull/229)).
+- **json, performance, tests:** Performance: Speed up non-newline stream framing ([#257](https://github.com/wilkolbrzym/reflect/pull/257)).
+- **docs:** Docs: Make usage snippets compile as shown ([#386](https://github.com/wilkolbrzym/reflect/pull/386)).
+- **json, performance, serializer, tests:** Performance: Streamline serializer integer writing and small stringify latency ([#301](https://github.com/wilkolbrzym/reflect/pull/301)).
+- **api, json, performance, reflection, tests:** Performance: Close scalar float and double parse gap ([#303](https://github.com/wilkolbrzym/reflect/pull/303)).
+- **docs:** Docs: Align ReflectSan report contract with implementation ([#401](https://github.com/wilkolbrzym/reflect/pull/401)).
+- **ci, docs:** Docs: Align witness overhead range with benchmark matrix ([#403](https://github.com/wilkolbrzym/reflect/pull/403)).
+- **ci, docs, tooling:** Docs: Update ReflectSan implemented and proposed status ([#414](https://github.com/wilkolbrzym/reflect/pull/414)).
+- **json, performance, simd, tests:** Performance: Optimize digit parsing, AVX2 classification, and whitespace skipping ([#314](https://github.com/wilkolbrzym/reflect/pull/314)).
+- **json, performance, tests:** Performance: Reduce shape inference allocations with a flat arena ([#307](https://github.com/wilkolbrzym/reflect/pull/307)).
+- **json, performance, tests:** Performance: Streamline clean canonical, merge, and small-document paths ([#308](https://github.com/wilkolbrzym/reflect/pull/308)).
+- **docs, json, parser, performance, tests:** Performance: Add direct small-document validation path and streamline newline setup ([#312](https://github.com/wilkolbrzym/reflect/pull/312)).
+- **api, docs, json, performance, tests:** Performance: Publish positional cache entries lock-free for at and rewind ([#311](https://github.com/wilkolbrzym/reflect/pull/311)).
+- **json, performance, tests:** Performance: Accelerate newline framing scans and build cleanly under GCC 16 ([#313](https://github.com/wilkolbrzym/reflect/pull/313)).
+- **api, json, parser, tests:** Performance: Reduce small-document parse overhead and C++26 zero-fill latency ([#298](https://github.com/wilkolbrzym/reflect/pull/298)).
+- **api, json, tests:** Performance: Reduce small builder allocation churn ([#304](https://github.com/wilkolbrzym/reflect/pull/304)).
+- **docs:** Docs: Document reflect.json.dom across API and layout guides ([#416](https://github.com/wilkolbrzym/reflect/pull/416)).
+- **api, build, ci, docs, json, performance, tests, tooling:** Performance: Add lazy stage1 cursor and lazy on-demand views ([#300](https://github.com/wilkolbrzym/reflect/pull/300)).
+- **build, ci, docs, json, performance, serializer, tests, tooling:** Performance: Streamline float and small/pretty serialization latency ([#297](https://github.com/wilkolbrzym/reflect/pull/297)).
+- **json, performance, tests:** Performance: Build JSON Patch diff paths lazily for unchanged subtrees ([#326](https://github.com/wilkolbrzym/reflect/pull/326)).
+- **ci, tooling:** CI: Enforce standard free GitHub-hosted runner labels ([#447](https://github.com/wilkolbrzym/reflect/pull/447)).
+- **api, json, performance, tests:** Performance: Eliminate staged tree allocations in large builder construction ([#320](https://github.com/wilkolbrzym/reflect/pull/320)).
+- **json, performance, tests:** Performance: Vectorize minify whitespace compaction ([#186](https://github.com/wilkolbrzym/reflect/pull/186)).
+- **api, docs, json, parser, performance, tests:** Performance: Speed up DOM object key lookup ([#219](https://github.com/wilkolbrzym/reflect/pull/219)).
+- **json, parser, performance, simd:** Performance: Append stage2 tokens without zero-filling tape ([#221](https://github.com/wilkolbrzym/reflect/pull/221)).
+- **docs:** Docs: Clarify API reference index and refresh test metrics ([#539](https://github.com/wilkolbrzym/reflect/pull/539)).
+- **docs:** Docs: Align architecture and design docs with implementation ([#527](https://github.com/wilkolbrzym/reflect/pull/527)).
+- **docs:** Docs: Align lazy scan contract with implementation ([#532](https://github.com/wilkolbrzym/reflect/pull/532)).
+- **docs:** Docs: Align validate_many, owning_document, and sanitize contracts ([#535](https://github.com/wilkolbrzym/reflect/pull/535)).
+- **docs:** Docs: Define module ABI and class layout policy ([#542](https://github.com/wilkolbrzym/reflect/pull/542)).
+- **docs:** Docs: Align usage index, ReflectSan surface, and design contracts ([#547](https://github.com/wilkolbrzym/reflect/pull/547)).
+- **docs:** Docs: Correct API overview and module maps ([#540](https://github.com/wilkolbrzym/reflect/pull/540)).
+- **docs, repo:** Docs: Align contribution policies and JSON contracts ([#550](https://github.com/wilkolbrzym/reflect/pull/550)).
+- **docs:** Docs: Refresh test metrics and on-demand cache description ([#554](https://github.com/wilkolbrzym/reflect/pull/554)).
+- **docs:** Docs: Fix usage and error contract documentation ([#522](https://github.com/wilkolbrzym/reflect/pull/522)).
+- **docs:** Docs: Require maintainer commit authorship ([#559](https://github.com/wilkolbrzym/reflect/pull/559)).
+- **api, docs, json, tests:** Docs: Fix builder storage contracts and module inventory ([#529](https://github.com/wilkolbrzym/reflect/pull/529)).
+- **docs:** Docs: Document escape block and escape run helpers ([#562](https://github.com/wilkolbrzym/reflect/pull/562)).
+- **build, docs, json, reflection, simd, tests:** Tests: Close stability coverage gaps ([#541](https://github.com/wilkolbrzym/reflect/pull/541)).
+- **api, build, ci, docs, json, lexer, parser, simd, tests, tooling:** Build: Add MSVC portability guards and fallbacks ([#543](https://github.com/wilkolbrzym/reflect/pull/543)).
+- **api, build, tests:** Tests: Cover witness fatal and fuzz allocation failures ([#549](https://github.com/wilkolbrzym/reflect/pull/549)).
+- **ci, docs, repo, tooling:** CI: Add deterministic fail-closed automerge pipeline ([#561](https://github.com/wilkolbrzym/reflect/pull/561)).
+- **ci, docs, json, tooling:** CI: Align selector and manifest test plans ([#516](https://github.com/wilkolbrzym/reflect/pull/516)).
+- **build, ci, docs, json, tests, tooling:** Tests: Add deterministic conformance corpus ([#564](https://github.com/wilkolbrzym/reflect/pull/564)).
+- **ci, docs, json, tooling:** Docs: Reconcile repository metadata, labels, and test selection ([#526](https://github.com/wilkolbrzym/reflect/pull/526)).
+- **build, simd:** Build: Add install/export rules and CMake package config ([#402](https://github.com/wilkolbrzym/reflect/pull/402)).
+- **ci, docs, json, repo, tooling:** CI: Add format-scoped test labels and engine boundary rules ([#565](https://github.com/wilkolbrzym/reflect/pull/565)).
+- **docs:** Docs: Reconcile move lifetime, references, and benchmark snapshot ([#568](https://github.com/wilkolbrzym/reflect/pull/568)).
+- **docs:** Docs: Refresh ReflectSan implementation status ([#584](https://github.com/wilkolbrzym/reflect/pull/584)).
+- **build, docs, tests:** Build: Document and test installed package consumers ([#577](https://github.com/wilkolbrzym/reflect/pull/577)).
+- **build, ci, docs, performance, tooling:** Build: Bump Jsonifier to v1.1.0 ([#576](https://github.com/wilkolbrzym/reflect/pull/576)).
+- **docs, json, parser, performance, simd, tests:** Performance: Consume padded tail padding in parser and scanner loads ([#585](https://github.com/wilkolbrzym/reflect/pull/585)).
+- **docs, json, reflection, tests:** Performance: Hash colliding reflected field names in typed dispatch ([#587](https://github.com/wilkolbrzym/reflect/pull/587)).
+- **api, tests:** Performance: Trim redundant handle checks in DOM key lookup ([#590](https://github.com/wilkolbrzym/reflect/pull/590)).
+- **api, docs:** Docs: Document DOM and builder allocation contract ([#602](https://github.com/wilkolbrzym/reflect/pull/602)).
+- **api, docs:** Docs: Add API ergonomics review and recommended patterns ([#598](https://github.com/wilkolbrzym/reflect/pull/598)).
+- **api, build, json, simd:** Chore: Trim unused standard includes from modules ([#607](https://github.com/wilkolbrzym/reflect/pull/607)).
+- **ci, tests, tooling:** CI: Cover C, header, and CMake files in style check ([#570](https://github.com/wilkolbrzym/reflect/pull/570)).
+- **build, docs, json, reflection, tests:** Performance: Reduce compile-time metadata evaluation ([#610](https://github.com/wilkolbrzym/reflect/pull/610)).
+- **api, docs, json, parser, tests:** Performance: Avoid duplicate member writes for nested DOM objects ([#613](https://github.com/wilkolbrzym/reflect/pull/613)).
+- **docs, tooling:** Docs: Align API status with implemented CLI and CI ([#589](https://github.com/wilkolbrzym/reflect/pull/589)).
+- **ci, tooling:** CI: Avoid duplicate benchmark step summaries ([#612](https://github.com/wilkolbrzym/reflect/pull/612)).
+- **ci, tooling:** CI: Extend determinism checks to C++ implementation units ([#581](https://github.com/wilkolbrzym/reflect/pull/581)).
+- **docs, json, performance, tests:** Performance: Replace handle refcounts with generation-tagged control slots ([#592](https://github.com/wilkolbrzym/reflect/pull/592)).
+
+### Fixed
+
+- **api, docs, json, numbers, reflection, serializer, tests:** DOM/on-demand pointer and unsigned contracts plus stringify_to nested aliasing ([#82](https://github.com/wilkolbrzym/reflect/pull/82)).
+- **build, ci, performance, tests, tooling:** Build comparison harness without external deps ([#136](https://github.com/wilkolbrzym/reflect/pull/136)).
+- **json, serializer, tests:** Stabilize serializer, clean, patch, and stream paths ([#139](https://github.com/wilkolbrzym/reflect/pull/139)).
+- **api, json, tests:** Stabilize engine and on-demand paths ([#140](https://github.com/wilkolbrzym/reflect/pull/140)).
+- **json, parser, tests:** Stabilize parser, scanner, and lexer fast paths ([#142](https://github.com/wilkolbrzym/reflect/pull/142)).
+- **json, reflection, tests:** Stabilize reflection, builder, and IO paths ([#151](https://github.com/wilkolbrzym/reflect/pull/151)).
+- **simd, tests:** Harden SIMD portability and kernel bounds ([#150](https://github.com/wilkolbrzym/reflect/pull/150)).
+- **json, tests:** Avoid recursive node destruction and copying ([#163](https://github.com/wilkolbrzym/reflect/pull/163)).
+- **json, tests:** Bound typed extraction error fallback ([#164](https://github.com/wilkolbrzym/reflect/pull/164)).
+- **build, ci, docs, tests, tooling:** Harden runtime, C ABI, and CLI edge cases ([#161](https://github.com/wilkolbrzym/reflect/pull/161)).
+- **json, lexer, parser, tests:** Remove byte-order assumptions from format scanners ([#171](https://github.com/wilkolbrzym/reflect/pull/171)).
+- **api, docs, json, tests:** Synchronize lazy lookup caches for shared documents ([#168](https://github.com/wilkolbrzym/reflect/pull/168)).
+- **json, reflection, tests:** Harden reflection traversal and file IO ([#169](https://github.com/wilkolbrzym/reflect/pull/169)).
+- **simd, tests:** Guard SSE2 dispatch on 32-bit x86 ([#176](https://github.com/wilkolbrzym/reflect/pull/176)).
+- **ci, tests, tooling:** Exclude release job check run from main verification ([#231](https://github.com/wilkolbrzym/reflect/pull/231)).
+- **api, ci, docs, tests, tooling:** Own report entry text and validate C ABI enums ([#185](https://github.com/wilkolbrzym/reflect/pull/185)).
+- **build, ci, docs, tests, tooling:** Handle versioned GCC flags and run on-demand TSan tests ([#202](https://github.com/wilkolbrzym/reflect/pull/202)).
+- **build, json, tests:** Construct builder root without optional::emplace ([#295](https://github.com/wilkolbrzym/reflect/pull/295)).
+- **api, build, ci, docs, json, parser, reflection, serializer, tests, tooling:** Harden deep extraction, IO errors, duplicate fields, and builder limits ([#315](https://github.com/wilkolbrzym/reflect/pull/315)).
+- **json, serializer, tests:** Load SWAR words in little-endian lane order ([#327](https://github.com/wilkolbrzym/reflect/pull/327)).
+- **api, build, docs, tests, tooling:** Keep noexcept validators allocation-free ([#354](https://github.com/wilkolbrzym/reflect/pull/354)).
+- **api, build, docs, json, tests:** Harden lazy scan cursor and allocation failure paths ([#519](https://github.com/wilkolbrzym/reflect/pull/519)).
+- **api, docs, reflection, serializer:** Add fallible enum serialization contract ([#533](https://github.com/wilkolbrzym/reflect/pull/533)).
+- **api, tests, tooling:** Re-export the core API from the sanitize umbrella ([#353](https://github.com/wilkolbrzym/reflect/pull/353)).
+- **ci, docs, tooling:** Classify markdown paths as documentation ([#548](https://github.com/wilkolbrzym/reflect/pull/548)).
+- **api, docs, tests, tooling:** Freeze and document the C ABI report capacity ([#366](https://github.com/wilkolbrzym/reflect/pull/366)).
+- **api, build, docs, json, tests:** Latch conversion exceptions for embedded DOM values ([#365](https://github.com/wilkolbrzym/reflect/pull/365)).
+- **api, build, docs, json, tests:** Avoid terminating on allocation failure in noexcept lookups ([#368](https://github.com/wilkolbrzym/reflect/pull/368)).
+- **api, build, docs, tests:** Contain exceptions in replay artifact writer ([#379](https://github.com/wilkolbrzym/reflect/pull/379)).
+- **build, ci, tests:** Pass empty option layer to fuzz environment resolution ([#385](https://github.com/wilkolbrzym/reflect/pull/385)).
+- **docs, serializer, tests:** Validate options on typed stringify paths ([#546](https://github.com/wilkolbrzym/reflect/pull/546)).
+- **json, tests:** Make temporary directories unique across processes ([#545](https://github.com/wilkolbrzym/reflect/pull/545)).
+- **docs, tooling:** Bound and validate reflectsan inspect input files ([#388](https://github.com/wilkolbrzym/reflect/pull/388)).
+- **build, ci, docs, performance, tooling:** Pair C/C++ compilers in presets and fix aarch64 toolchain ([#514](https://github.com/wilkolbrzym/reflect/pull/514)).
+- **ci, docs, tooling:** Harden release and changelog automation races ([#528](https://github.com/wilkolbrzym/reflect/pull/528)).
+- **api, docs, tests, tooling:** Bump C ABI version to 2 ([#530](https://github.com/wilkolbrzym/reflect/pull/530)).
+- **api, docs, json, parser, tests:** Align depth diagnostics and bound error location work ([#538](https://github.com/wilkolbrzym/reflect/pull/538)).
+- **build, ci, performance, simd, tests, tooling:** Harden CMake flags, SIMD exports, and ReflectSan C++17 ([#523](https://github.com/wilkolbrzym/reflect/pull/523)).
+- **api, build, docs, json, reflection, simd, tests:** Handle builder allocation failures safely ([#525](https://github.com/wilkolbrzym/reflect/pull/525)).
+- **ci, tooling:** Accept manual benchmark runs for PR head gates ([#390](https://github.com/wilkolbrzym/reflect/pull/390)).
+- **api, docs, tests, tooling:** Stage replay artifacts before publishing ([#536](https://github.com/wilkolbrzym/reflect/pull/536)).
+- **api, docs, json, tests:** Clamp stream_document::absolute_offset to the document slice ([#389](https://github.com/wilkolbrzym/reflect/pull/389)).
+- **api, build, docs, json, tests:** Propagate allocation failures in ondemand and padded_string ([#534](https://github.com/wilkolbrzym/reflect/pull/534)).
+- **api, docs, tooling:** Preserve plugin manifest and typed load proofs ([#537](https://github.com/wilkolbrzym/reflect/pull/537)).
+- **ci, docs, tooling:** Harden workflow validation, ReflectSan bounds, and concurrency ([#515](https://github.com/wilkolbrzym/reflect/pull/515)).
+- **api, build, docs, json, tests:** Allocate padded_string storage once ([#391](https://github.com/wilkolbrzym/reflect/pull/391)).
+- **ci, tooling:** Handle SIGKILL timeout status in stress workflow ([#392](https://github.com/wilkolbrzym/reflect/pull/392)).
+- **api, docs, tests, tooling:** Assign report sequences per thread ([#393](https://github.com/wilkolbrzym/reflect/pull/393)).
+- **api, build, docs, json, parser, tests:** Preserve and invalidate document handles across moves ([#531](https://github.com/wilkolbrzym/reflect/pull/531)).
+- **api, json, reflection, serializer, tests:** Stage aliasing views and scan reflection names ([#517](https://github.com/wilkolbrzym/reflect/pull/517)).
+- **api, json, tests:** Reset moved-from padded_string storage ([#424](https://github.com/wilkolbrzym/reflect/pull/424)).
+- **api, build, tests, tooling:** Cover witness report allocation failure in ABI parity ([#428](https://github.com/wilkolbrzym/reflect/pull/428)).
+- **docs, tooling:** Implement reflectsan replay subcommand ([#400](https://github.com/wilkolbrzym/reflect/pull/400)).
+- **build, tests, tooling:** Validate ReflectSan decimal size options ([#422](https://github.com/wilkolbrzym/reflect/pull/422)).
+- **api, build, ci, tests, tooling:** Derive C ABI test defaults from build config ([#420](https://github.com/wilkolbrzym/reflect/pull/420)).
+- **ci, docs, tooling:** Use dedicated token for automerge branch updates ([#563](https://github.com/wilkolbrzym/reflect/pull/563)).
+- **ci, tests, tooling:** Use real delimiters in fuzz corpus seeds ([#399](https://github.com/wilkolbrzym/reflect/pull/399)).
+- **build, ci, tooling:** Classify ReflectSan plugin paths as sanitize builds ([#418](https://github.com/wilkolbrzym/reflect/pull/418)).
+- **docs, tooling:** Report stdout write failures from reflectsan CLI ([#407](https://github.com/wilkolbrzym/reflect/pull/407)).
+- **ci, docs, tests, tooling:** Include both sanitize phases in job timeout ceiling ([#566](https://github.com/wilkolbrzym/reflect/pull/566)).
+- **api, json, tests:** Locate document errors from cached line state ([#415](https://github.com/wilkolbrzym/reflect/pull/415)).
+- **api, tooling:** Reject embedded NUL bytes in CLI paths and arguments ([#419](https://github.com/wilkolbrzym/reflect/pull/419)).
+- **ci, tooling:** Verify GCC 16 installs before and after apt ([#567](https://github.com/wilkolbrzym/reflect/pull/567)).
+- **docs, json, tests:** Preserve and invalidate document handles across moves ([#569](https://github.com/wilkolbrzym/reflect/pull/569)).
+- **api, docs, json, tests:** Invalidate lazy scan views and cursors on document moves ([#586](https://github.com/wilkolbrzym/reflect/pull/586)).
+- **api, json, tests:** Isolate pointer set replacement to selected branch ([#588](https://github.com/wilkolbrzym/reflect/pull/588)).
+- **docs, json, serializer, tests:** Align discarded duplicate and try_stringify error paths ([#591](https://github.com/wilkolbrzym/reflect/pull/591)).
+
+### Security
+
+- **docs, json, numbers, serializer, tests:** Bound pretty indentation and guard separator writes ([#352](https://github.com/wilkolbrzym/reflect/pull/352)).
+- **api, build, json, tests:** Free small pool allocations through the large header ([#417](https://github.com/wilkolbrzym/reflect/pull/417)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
