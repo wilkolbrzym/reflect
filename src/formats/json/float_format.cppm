@@ -876,7 +876,7 @@ inline char* write_double_impl(char* out, double value) noexcept {
           shift == 0U ? 0ULL : ((1ULL << shift) - 1ULL);
       if ((m2 & mask) == 0ULL) {
         const std::uint64_t exact = m2 >> shift;
-        char digits[24];
+        char digits[24] = {};
         const formatted_decimal formatted =
             format_decimal_digits<Wide>(exact, digits);
         const std::uint32_t trailing = formatted.trailing_zeros;
@@ -897,7 +897,7 @@ inline char* write_double_impl(char* out, double value) noexcept {
   const decimal64 decimal =
       shortest_decimal64<Wide>(ieee_mantissa, ieee_exponent);
 
-  char digits[24];
+  char digits[24] = {};
   const formatted_decimal formatted =
       format_decimal_digits<Wide>(decimal.mantissa, digits);
   const std::uint32_t trailing = formatted.trailing_zeros;
@@ -966,7 +966,7 @@ inline char* write_float_impl(char* out, float value) noexcept {
           shift == 0U ? 0U : ((1U << shift) - 1U);
       if ((m2 & mask) == 0U) {
         const std::uint64_t exact = static_cast<std::uint64_t>(m2 >> shift);
-        char digits[24];
+        char digits[24] = {};
         const formatted_decimal formatted =
             format_decimal_digits32<Wide>(static_cast<std::uint32_t>(exact),
                                           digits);
@@ -988,7 +988,7 @@ inline char* write_float_impl(char* out, float value) noexcept {
   const decimal64 decimal =
       shortest_decimal32<Wide>(ieee_mantissa, ieee_exponent);
 
-  char digits[24];
+  char digits[24] = {};
   const formatted_decimal formatted =
       format_decimal_digits32<Wide>(
           static_cast<std::uint32_t>(decimal.mantissa), digits);
