@@ -925,6 +925,14 @@
       "scope": "tests"
     },
     {
+      "exact": "tests/parser/test_serializer_float_path.cpp",
+      "build": true,
+      "suites": [
+        "serializer"
+      ],
+      "scope": "tests"
+    },
+    {
       "exact": "tests/parser/test_portable_fallbacks.cpp",
       "build": true,
       "suites": [

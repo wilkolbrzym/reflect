@@ -282,6 +282,7 @@ def main() -> int:
     expect_labels("tests/parser/test_parser.cpp", {"parser"})
     expect_labels("tests/parser/test_lexer.cpp", {"lexer"})
     expect_labels("tests/parser/test_serializer.cpp", {"serializer"})
+    expect_labels("tests/parser/test_serializer_float_path.cpp", {"serializer"})
     expect_labels("tests/parser/test_perf_dom.cpp", {"perf_dom"})
     expect_labels("tests/scanner/test_scanner.cpp", {"scanner"})
     expect_labels("tests/ondemand/test_ondemand.cpp", {"ondemand"})
