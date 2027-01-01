@@ -146,9 +146,21 @@ struct byte_less {
     const std::size_t common =
         left.size() < right.size() ? left.size() : right.size();
     if (common != 0) {
-      const int result = std::memcmp(left.data(), right.data(), common);
-      if (result != 0) {
-        return result < 0 ? -1 : 1;
+      if (common <= 8) {
+        for (std::size_t i = 0; i < common; ++i) {
+          const unsigned char l =
+              static_cast<unsigned char>(left[i]);
+          const unsigned char r =
+              static_cast<unsigned char>(right[i]);
+          if (l != r) {
+            return l < r ? -1 : 1;
+          }
+        }
+      } else {
+        const int result = std::memcmp(left.data(), right.data(), common);
+        if (result != 0) {
+          return result < 0 ? -1 : 1;
+        }
       }
     }
     if (left.size() == right.size()) {
@@ -162,8 +174,9 @@ struct byte_less {
   }
 };
 
-inline void append_unicode_escape(std::string& out, std::uint32_t unit) {
-  out += "\\u";
+template <class Sink>
+inline void append_unicode_escape(Sink& out, std::uint32_t unit) {
+  out.append("\\u", 2U);
   out.push_back(hex_digits[static_cast<std::size_t>((unit >> 12U) & 0x0FU)]);
   out.push_back(hex_digits[static_cast<std::size_t>((unit >> 8U) & 0x0FU)]);
   out.push_back(hex_digits[static_cast<std::size_t>((unit >> 4U) & 0x0FU)]);
@@ -254,29 +267,29 @@ inline std::uint64_t canonical_escape_mask(const char* data, std::size_t size,
          canonical_prefix_mask(size);
 }
 
-inline void append_canonical_ascii_byte(std::string& out,
-                                        unsigned char byte) {
+template <class Sink>
+inline void append_canonical_ascii_byte(Sink& out, unsigned char byte) {
   switch (byte) {
     case 0x22U:
-      out += "\\\"";
+      out.append("\\\"", 2U);
       break;
     case 0x5CU:
-      out += "\\\\";
+      out.append("\\\\", 2U);
       break;
     case 0x08U:
-      out += "\\b";
+      out.append("\\b", 2U);
       break;
     case 0x0CU:
-      out += "\\f";
+      out.append("\\f", 2U);
       break;
     case 0x0AU:
-      out += "\\n";
+      out.append("\\n", 2U);
       break;
     case 0x0DU:
-      out += "\\r";
+      out.append("\\r", 2U);
       break;
     case 0x09U:
-      out += "\\t";
+      out.append("\\t", 2U);
       break;
     default:
       if (byte < 0x20U) {
@@ -292,7 +305,8 @@ inline void append_canonical_ascii_byte(std::string& out,
 // \u escapes for ASCII specials, raw UTF-8 when ascii_only is false, and
 // lower case \u escapes (with surrogate pairs above the BMP) when ascii_only
 // is true.
-inline void append_canonical_codepoint(std::string& out,
+template <class Sink>
+inline void append_canonical_codepoint(Sink& out,
                                        std::uint32_t codepoint,
                                        bool ascii_only) {
   if (codepoint < 0x80U) {
@@ -359,7 +373,8 @@ inline bool canonical_parse_hex4(std::string_view text, std::size_t pos,
 // byte is validated by the scanner before the writer runs; an unexpected
 // malformed sequence returns false so the caller can fall back to the scalar
 // decoder and preserve its exact diagnostics.
-inline bool append_canonical_escaped_body(std::string& out,
+template <class Sink>
+inline bool append_canonical_escaped_body(Sink& out,
                                           std::string_view text,
                                           bool ascii_only) {
   const char* const data = text.data();
@@ -392,28 +407,28 @@ inline bool append_canonical_escaped_body(std::string& out,
         next = hit + 2;
         switch (escaped) {
           case '"':
-            out += "\\\"";
+            out.append("\\\"", 2U);
             break;
           case '\\':
-            out += "\\\\";
+            out.append("\\\\", 2U);
             break;
           case '/':
             out.push_back('/');
             break;
           case 'b':
-            out += "\\b";
+            out.append("\\b", 2U);
             break;
           case 'f':
-            out += "\\f";
+            out.append("\\f", 2U);
             break;
           case 'n':
-            out += "\\n";
+            out.append("\\n", 2U);
             break;
           case 'r':
-            out += "\\r";
+            out.append("\\r", 2U);
             break;
           case 't':
-            out += "\\t";
+            out.append("\\t", 2U);
             break;
           case 'u': {
             std::uint32_t first = 0;
@@ -474,7 +489,8 @@ inline bool append_canonical_escaped_body(std::string& out,
   return true;
 }
 
-inline void append_canonical_string(std::string& out, std::string_view text,
+template <class Sink>
+inline void append_canonical_string(Sink& out, std::string_view text,
                                     bool ascii_only) {
   out.push_back('"');
   const char* const data = text.data();
@@ -606,7 +622,8 @@ inline out_of_range_magnitude classify_out_of_range(
 
 // Deterministic number normalization: exact int64 output when possible,
 // otherwise shortest round-trip double with -0 normalized to 0.
-inline bool normalize_number(std::string_view lexeme, std::string& out) {
+template <class Sink>
+inline bool normalize_number(std::string_view lexeme, Sink& out) {
   if (!has_fraction_or_exponent(lexeme)) {
     const std::size_t size = lexeme.size();
     std::size_t start = 0;
@@ -776,6 +793,26 @@ class member_scratch {
   }
 
   void sort_range(std::size_t begin, std::size_t end) {
+    const std::size_t count = end - begin;
+    if (count <= 16) {
+      for (std::size_t i = begin + 1; i < end; ++i) {
+        const member_entry entry = entries_[i];
+        std::size_t j = i;
+        while (j > begin) {
+          const member_entry& previous = entries_[j - 1];
+          const int order =
+              byte_less::compare(key_of(entry), key_of(previous));
+          if (order > 0 ||
+              (order == 0 && entry.original >= previous.original)) {
+            break;
+          }
+          entries_[j] = previous;
+          --j;
+        }
+        entries_[j] = entry;
+      }
+      return;
+    }
     std::sort(
         entries_.begin() + static_cast<std::ptrdiff_t>(begin),
         entries_.begin() + static_cast<std::ptrdiff_t>(end),
@@ -808,6 +845,133 @@ class member_scope {
   member_scratch::checkpoint saved_;
 };
 
+// Copies a short run without reading past the source bounds. Longer runs use
+// std::memcpy directly.
+inline void canonical_copy_bytes(char* destination, const char* source,
+                                 std::size_t length) noexcept {
+  if (length >= 16U) {
+    std::memcpy(destination, source, length);
+    return;
+  }
+  switch (length) {
+    case 0:
+      return;
+    case 1:
+      destination[0] = source[0];
+      return;
+    case 2:
+      std::memcpy(destination, source, 2U);
+      return;
+    case 3:
+      std::memcpy(destination, source, 2U);
+      destination[2] = source[2];
+      return;
+    case 4:
+      std::memcpy(destination, source, 4U);
+      return;
+    case 5:
+      std::memcpy(destination, source, 4U);
+      destination[4] = source[4];
+      return;
+    case 6:
+      std::memcpy(destination, source, 4U);
+      std::memcpy(destination + 4U, source + 4U, 2U);
+      return;
+    case 7:
+      std::memcpy(destination, source, 4U);
+      std::memcpy(destination + 3U, source + 3U, 4U);
+      return;
+    case 8:
+      std::memcpy(destination, source, 8U);
+      return;
+    default:
+      std::memcpy(destination, source, 8U);
+      std::memcpy(destination + length - 8U, source + length - 8U, 8U);
+      return;
+  }
+}
+
+// Output accumulator for canonical documents. Small writes stay in a stack
+// buffer and reach the result string in large chunks, avoiding a library
+// append call for every key, escape, and punctuation byte.
+class canonical_buffer {
+ public:
+  static constexpr std::size_t kCapacity = 16384U;
+
+  canonical_buffer() noexcept
+      : cursor_(storage_), limit_(storage_ + kCapacity) {}
+
+  canonical_buffer(const canonical_buffer&) = delete;
+  canonical_buffer& operator=(const canonical_buffer&) = delete;
+
+  void reserve(std::size_t bytes) { target_.reserve(bytes); }
+
+  std::size_t size() const noexcept {
+    return target_.size() +
+           static_cast<std::size_t>(cursor_ - storage_);
+  }
+
+  void resize(std::size_t size) {
+    if (size <= target_.size()) {
+      target_.resize(size);
+      cursor_ = storage_;
+      return;
+    }
+    cursor_ = storage_ + (size - target_.size());
+  }
+
+  inline void push_back(char value) {
+    if (cursor_ == limit_) {
+      flush();
+    }
+    *cursor_ = value;
+    ++cursor_;
+  }
+
+  inline void append(const char* data, std::size_t length) {
+    if (length == 0U) {
+      return;
+    }
+    const std::size_t available =
+        static_cast<std::size_t>(limit_ - cursor_);
+    if (length <= available) {
+      canonical_copy_bytes(cursor_, data, length);
+      cursor_ += length;
+      return;
+    }
+    append_slow(data, length);
+  }
+
+  std::string finish() {
+    flush();
+    return std::move(target_);
+  }
+
+ private:
+  REFLECT_NOINLINE void append_slow(const char* data, std::size_t length) {
+    flush();
+    if (length >= kCapacity) {
+      target_.append(data, length);
+      return;
+    }
+    canonical_copy_bytes(storage_, data, length);
+    cursor_ = storage_ + length;
+  }
+
+  void flush() {
+    if (cursor_ != storage_) {
+      target_.append(storage_,
+                     static_cast<std::size_t>(cursor_ - storage_));
+      cursor_ = storage_;
+    }
+  }
+
+  std::string target_;
+  char storage_[kCapacity];
+  char* cursor_;
+  char* limit_;
+};
+
 class canonical_writer {
  public:
   canonical_writer(std::string_view input,
@@ -821,7 +985,7 @@ class canonical_writer {
     if (!emit(0, error)) {
       return std::unexpected<engine::error>{std::move(error)};
     }
-    return std::move(out_);
+    return out_.finish();
   }
 
  private:
@@ -832,17 +996,17 @@ class canonical_writer {
     return false;
   }
 
-  bool emit_string(const scanner::token& item, std::string& out,
+  bool emit_string(const scanner::token& item, canonical_buffer& out,
                    engine::error& error) {
     if (item.kind == scanner::token_kind::string) {
-      const std::string_view body = input_.substr(
-          item.begin + 1,
-          static_cast<std::size_t>(item.end - item.begin - 2));
       if (!options_.ascii_only) {
         out.append(input_.data() + item.begin,
                    static_cast<std::size_t>(item.end - item.begin));
         return true;
       }
+      const std::string_view body = input_.substr(
+          item.begin + 1,
+          static_cast<std::size_t>(item.end - item.begin - 2));
       append_canonical_string(out, body, true);
       return true;
     }
@@ -863,7 +1027,7 @@ class canonical_writer {
     return true;
   }
 
-  bool emit_number(const scanner::token& item, std::string& out,
+  bool emit_number(const scanner::token& item, canonical_buffer& out,
                    engine::error& error) {
     const std::string_view lexeme = input_.substr(
         item.begin, static_cast<std::size_t>(item.end - item.begin));
@@ -878,13 +1042,13 @@ class canonical_writer {
     const scanner::token& item = index_.at(token_index);
     switch (item.kind) {
       case scanner::token_kind::null_value:
-        out_ += "null";
+        out_.append("null", 4U);
         return true;
       case scanner::token_kind::true_value:
-        out_ += "true";
+        out_.append("true", 4U);
         return true;
       case scanner::token_kind::false_value:
-        out_ += "false";
+        out_.append("false", 5U);
         return true;
       case scanner::token_kind::number:
         return emit_number(item, out_, error);
@@ -950,7 +1114,7 @@ class canonical_writer {
                       engine::format::duplicate_keys::first_wins
                   ? position
                   : group_end - 1;
-          const member_entry selected = members_.at(base + selected_index);
+          const member_entry& selected = members_.at(base + selected_index);
           if (!first) {
             out_.push_back(',');
           }
@@ -981,7 +1145,7 @@ class canonical_writer {
   std::string_view input_;
   const scanner::structural_index& index_;
   canonical_options options_;
-  std::string out_;
+  canonical_buffer out_;
   std::string scratch_;
   member_scratch members_;
 };
