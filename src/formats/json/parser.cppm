@@ -1909,6 +1909,54 @@ class fast_parser {
     return true;
   }
 
+  enum class fixed_decimal_status : std::uint8_t { done, fallback, invalid };
+
+  // Fast path for plain fractional numbers without an exponent. Values outside
+  // the lazy range window fall back to parse_decimal so range diagnostics stay
+  // identical; all-zero fractions still materialize signed zero exactly as
+  // parse_decimal does.
+  REFLECT_ALWAYS_INLINE fixed_decimal_status parse_fixed_decimal(
+      std::uint32_t& out, const char* start, const char* point,
+      std::size_t int_digits, bool int_zero, bool negative) {
+    const char* const end = data_ + size_;
+    const char* q = point + 1;
+    const char* const fraction_begin = q;
+    while (q < end && is_digit(*q)) {
+      ++q;
+    }
+    if (q == fraction_begin) {
+      return fixed_decimal_status::invalid;
+    }
+    if (q < end && (*q == 'e' || *q == 'E')) {
+      return fixed_decimal_status::fallback;
+    }
+    std::size_t first_nonzero = 0;
+    if (int_zero) {
+      constexpr std::size_t no_nonzero =
+          std::numeric_limits<std::size_t>::max();
+      first_nonzero = no_nonzero;
+      for (const char* s = fraction_begin; s < q; ++s) {
+        if (*s != '0') {
+          first_nonzero = 1U + static_cast<std::size_t>(s - fraction_begin);
+          break;
+        }
+      }
+      if (first_nonzero == no_nonzero) {
+        pos_ = static_cast<std::size_t>(q - data_);
+        out = builder_.make_double(negative ? -0.0 : 0.0);
+        return fixed_decimal_status::done;
+      }
+    }
+    const std::int64_t lead_exp =
+        static_cast<std::int64_t>(int_digits) - 1 -
+        static_cast<std::int64_t>(first_nonzero);
+    if (lead_exp < -300 || lead_exp > 300) {
+      return fixed_decimal_status::fallback;
+    }
+    set_double_range(out, start, q);
+    return fixed_decimal_status::done;
+  }
+
   REFLECT_ALWAYS_INLINE bool parse_number(std::uint32_t& out) {
     const char* const start = data_ + pos_;
     const char* p = start;
@@ -1927,6 +1975,13 @@ class fast_parser {
         return false;
       }
       if (p < end && (*p == '.' || *p == 'e' || *p == 'E')) {
+        if (*p == '.') {
+          const fixed_decimal_status status =
+              parse_fixed_decimal(out, start, p, 1, true, negative);
+          if (status != fixed_decimal_status::fallback) {
+            return status == fixed_decimal_status::done;
+          }
+        }
         return parse_decimal(out, start, p, 1, true, negative);
       }
       pos_ = static_cast<std::size_t>(p - data_);
@@ -1971,6 +2026,13 @@ class fast_parser {
       ++p;
     }
     if (p < end && (*p == '.' || *p == 'e' || *p == 'E')) {
+      if (*p == '.') {
+        const fixed_decimal_status status =
+            parse_fixed_decimal(out, start, p, digits, false, negative);
+        if (status != fixed_decimal_status::fallback) {
+          return status == fixed_decimal_status::done;
+        }
+      }
       return parse_decimal(out, start, p, digits, false, negative);
     }
     constexpr std::uint64_t positive_limit = static_cast<std::uint64_t>(
