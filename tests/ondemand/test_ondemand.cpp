@@ -6293,4 +6293,26 @@ std::string od_repeat_inner_message(int depth, std::string_view leaf) {
       }
     }};
 
+// @test ondemand.audit.control_slot_reuse_invalidates_stale_handles
+[[maybe_unused]] static const registrar test_ondemand_control_slot_reuse{
+    "ondemand.audit.control_slot_reuse_invalidates_stale_handles", [] {
+      value stale_root;
+      value stale_number;
+      {
+        document doc = parse_doc(R"({"a":1,"b":"x"})");
+        stale_root = doc.root();
+        stale_number = stale_root["a"];
+        check_eq(stale_number.as_int64(), std::int64_t{1});
+      }
+      check(!stale_root.valid(), "stale root invalid after destruction");
+      check(!stale_number.valid(), "stale number invalid after destruction");
+      for (int iteration = 0; iteration < 8; ++iteration) {
+        document fresh = parse_doc(R"({"a":2,"b":"y"})");
+        check_eq(fresh.root()["a"].as_int64(), std::int64_t{2});
+        check(!stale_root.valid(), "stale root stays invalid after reuse");
+        check(!stale_number.valid(), "stale number stays invalid after reuse");
+        check_eq(stale_number.as_int64(), std::int64_t{0});
+      }
+    }};
+
 }  // namespace
