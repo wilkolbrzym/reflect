@@ -46,6 +46,22 @@ struct write_options {
 // are rejected before serialization so indentation arithmetic cannot wrap.
 inline constexpr std::size_t max_pretty_indent = 65536U;
 
+// Validate write options before calling a throwing serializer or opening a
+// file. Returns out_of_range with zero location on oversized pretty indent,
+// matching the error returned by try_stringify and the bound enforced by
+// stringify/stringify_to; succeeds for all other combinations, and ignores
+// indent when pretty is false.
+inline engine::result<void> validate_write_options(
+    const write_options& options) {
+  if (options.pretty && options.indent > max_pretty_indent) {
+    return std::unexpected<engine::error>{
+        engine::error{0,
+                      "write_options::indent exceeds maximum supported value",
+                      engine::error_code::out_of_range, 0, 0, {}}};
+  }
+  return engine::result<void>{};
+}
+
 }  // namespace reflect::json
 
 namespace reflect::json::detail {
@@ -1898,7 +1914,7 @@ class serializer {
   bool sort_keys_;
 };
 
-inline void validate_write_options(const write_options& options) {
+inline void validate_write_options_or_throw(const write_options& options) {
   if (options.pretty && options.indent > max_pretty_indent) {
     throw std::invalid_argument{
         "write_options::indent exceeds maximum supported value"};
@@ -1908,7 +1924,7 @@ inline void validate_write_options(const write_options& options) {
 template <bool Pretty, bool EscapeNonAscii>
 void stringify_value_into(std::string& out, const engine::value& root,
                           const write_options& options) {
-  validate_write_options(options);
+  validate_write_options_or_throw(options);
   REFLECT_SERIALIZER_UNINITIALIZED
   serializer<Pretty, EscapeNonAscii> writer{out, options};
   writer.write(root);
@@ -1917,7 +1933,7 @@ void stringify_value_into(std::string& out, const engine::value& root,
 
 void stringify_into(std::string& out, const engine::value& root,
                     const write_options& options) {
-  validate_write_options(options);
+  validate_write_options_or_throw(options);
   if (options.pretty) {
     if (options.escape_non_ascii) {
       stringify_value_into<true, true>(out, root, options);
@@ -2745,7 +2761,7 @@ REFLECT_SERIALIZER_NOINLINE void write_typed_buffered_into(
 template <bool EscapeNonAscii, class T>
 REFLECT_SERIALIZER_NOINLINE void write_typed_pretty_buffered_into(
     std::string& out, const T& input, const write_options& options) {
-  validate_write_options(options);
+  validate_write_options_or_throw(options);
   REFLECT_SERIALIZER_UNINITIALIZED
   output_buffer buffer(out);
   typed_serializer<true, EscapeNonAscii> writer(buffer, options.indent);
@@ -2843,7 +2859,7 @@ void stringify_to(std::string& out, const engine::document& doc,
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   doc.sanitize_dom(reflect::sanitize::runtime::site_serializer_stringify);
 #endif
-  detail::validate_write_options(options);
+  detail::validate_write_options_or_throw(options);
   if (detail::borrowed_source_aliases_output(
           out, engine::detail::value_access::borrowed_source(doc))) {
     std::string serialized;
@@ -2859,7 +2875,7 @@ void stringify_to(std::string& out, const engine::document& doc,
 
 void stringify_to(std::string& out, const engine::value& root,
                   const write_options& options = {}) {
-  detail::validate_write_options(options);
+  detail::validate_write_options_or_throw(options);
   if (detail::borrowed_source_aliases_output(
           out, engine::detail::value_access::borrowed_source(root))) {
     std::string serialized;
@@ -2874,7 +2890,7 @@ void stringify_to(std::string& out, const engine::value& root,
 template <class T>
 std::string stringify(const T& input, const write_options& options = {}) {
   if constexpr (detail::typed_supported_v<T>) {
-    detail::validate_write_options(options);
+    detail::validate_write_options_or_throw(options);
     if (detail::is_default_write_options(options)) {
       std::string out;
       detail::write_typed_into(out, input);
@@ -2894,7 +2910,7 @@ template <class T>
 void stringify_to(std::string& out, const T& input,
                   const write_options& options = {}) {
   if constexpr (detail::typed_supported_v<T>) {
-    detail::validate_write_options(options);
+    detail::validate_write_options_or_throw(options);
     if (detail::is_default_write_options(options)) {
       if constexpr (detail::typed_contains_enum_table_v<T>) {
         detail::validate_enum_tables(input);

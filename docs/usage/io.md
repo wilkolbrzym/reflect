@@ -65,7 +65,9 @@ int main() {
   and `indent > reflect::json::max_pretty_indent` (65536), serialization throws
   `std::invalid_argument` with message
   `write_options::indent exceeds maximum supported value` before the file is
-  opened.
+  opened. For a fallible path, call `reflect::json::validate_write_options`
+  first and use `reflect::json::try_stringify` plus
+  `reflect::json::io::write_text_file` for supported typed values.
 - Filesystem and read-limit failures return `engine::error_code::custom` with
   a descriptive message and zero location.
 
