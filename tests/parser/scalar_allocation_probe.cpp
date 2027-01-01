@@ -189,7 +189,10 @@ int main() {
     return 1;
   }
 
-  constexpr std::string_view inputs[] = {"\"abc\"", "1.5", "[1.5,2.5]"};
+  constexpr std::string_view inputs[] = {
+      "\"abc\"", "1.5", "[1.5,2.5]",
+      R"({"a":1,"b":{"c":2},"d":3})",
+      R"({"k0":0,"k1":1,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k9":9,"k10":10,"k11":11,"k12":12,"k13":13,"k14":14,"k15":15,"k16":16,"k17":17,"nested":{"leaf":true},"tail":19})"};
   constexpr operation_name operations[] = {
       {operation::json_parse, "json::parse"},
       {operation::parser_parse, "parser::parse"},

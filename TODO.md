@@ -21,8 +21,6 @@ measurements are recorded in [CHANGELOG.md](CHANGELOG.md),
   [#201](https://github.com/wilkolbrzym/reflect/issues/201),
   [#223](https://github.com/wilkolbrzym/reflect/issues/223),
   [#89](https://github.com/wilkolbrzym/reflect/issues/89).
-- Nested DOM object member staging and orphaned member writes:
-  [#122](https://github.com/wilkolbrzym/reflect/issues/122).
 - Typed DOM `parse<T>` key matching and direct value construction:
   [#520](https://github.com/wilkolbrzym/reflect/issues/520).
 - Float and double shortest formatting and stringify number paths:
