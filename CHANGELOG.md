@@ -146,6 +146,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, json, parser, tests:** Performance: Avoid duplicate member writes for nested DOM objects ([#613](https://github.com/wilkolbrzym/reflect/pull/613)).
 - **docs, tooling:** Docs: Align API status with implemented CLI and CI ([#589](https://github.com/wilkolbrzym/reflect/pull/589)).
 - **ci, tooling:** CI: Avoid duplicate benchmark step summaries ([#612](https://github.com/wilkolbrzym/reflect/pull/612)).
+- **ci, tooling:** CI: Extend determinism checks to C++ implementation units ([#581](https://github.com/wilkolbrzym/reflect/pull/581)).
 
 ### Fixed
 
