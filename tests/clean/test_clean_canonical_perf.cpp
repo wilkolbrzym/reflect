@@ -282,7 +282,7 @@ std::string reference_canonical_string(std::string_view body,
           {R"("\u007f")", "\"\x7f\""},
           {R"("\u00a0")", "\"\xc2\xa0\""},
           {R"("\u0000\u0007\u001f")", R"("\u0000\u0007\u001f")"},
-          {R"("\u0020\u0023\u005b")", R"(" # [")"},
+          {R"("\u0020\u0023\u005b")", "\" #[\""},
           {"\"caf\xC3\xA9 \\u20ac \\\"q\\\" \\n \"",
            "\"caf\xC3\xA9 \xe2\x82\xac \\\"q\\\" \\n \""},
           {"\"\xe2\x82\xac\\u00e9\xf0\x9f\x98\x80\"",
@@ -522,7 +522,7 @@ std::string reference_canonical_string(std::string_view body,
         check_eq(clean_ok(canonical(document, ascii_options),
                           "control ascii"),
                  expected);
-        check_eq(reference_canonical_string(document.substr(1, 8), false),
+        check_eq(reference_canonical_string(document.substr(1, document.size() - 2), false),
                  expected);
       }
     }};
@@ -644,7 +644,7 @@ std::string reference_canonical_string(std::string_view body,
       for (int i = 0; i < 64; ++i) {
         body += "segment-";
         body += std::to_string(i);
-        body += "-\"quoted\"-\\\\-\\n-\\u00e9-\xc3\xa9-";
+        body += "-\\\"quoted\\\"-\\\\-\\n-\\u00e9-\xc3\xa9-";
       }
       const std::string document = raw_string_document(body);
       const std::string expected = reference_canonical_string(body, false);
