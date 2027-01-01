@@ -40,6 +40,7 @@ target_sources(
     api/test_api_modern.cpp
     api/test_format_api.cpp
     clean/test_clean_edge.cpp
+    clean/test_clean_canonical_perf.cpp
     api/test_api_edge.cpp
     stability/test_stability.cpp
     ondemand/test_dom_api.cpp

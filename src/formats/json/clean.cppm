@@ -229,77 +229,300 @@ inline std::uint32_t decode_utf8(std::string_view text, std::size_t pos,
   return 0;
 }
 
-inline bool canonical_plain_byte(unsigned char byte,
-                                 bool ascii_only) noexcept {
-  if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
+inline std::uint64_t canonical_prefix_mask(std::size_t count) noexcept {
+  if (count == 0) {
+    return 0;
+  }
+  if (count >= 64) {
+    return ~std::uint64_t{0};
+  }
+  return (std::uint64_t{1} << count) - 1;
+}
+
+// Marks bytes in a canonical string body that need escape handling. Full
+// blocks are classified with the runtime-dispatched SIMD kernel; short tails
+// are copied into a padded stack block and masked so no readable bytes past
+// the body are inspected.
+inline std::uint64_t canonical_escape_mask(const char* data, std::size_t size,
+                                           bool ascii_only) noexcept {
+  if (size >= 64) {
+    return simd::escape_block_mask(data, ascii_only);
+  }
+  alignas(64) char padded[64] = {};
+  std::memcpy(padded, data, size);
+  return simd::escape_block_mask(padded, ascii_only) &
+         canonical_prefix_mask(size);
+}
+
+inline void append_canonical_ascii_byte(std::string& out,
+                                        unsigned char byte) {
+  switch (byte) {
+    case 0x22U:
+      out += "\\\"";
+      break;
+    case 0x5CU:
+      out += "\\\\";
+      break;
+    case 0x08U:
+      out += "\\b";
+      break;
+    case 0x0CU:
+      out += "\\f";
+      break;
+    case 0x0AU:
+      out += "\\n";
+      break;
+    case 0x0DU:
+      out += "\\r";
+      break;
+    case 0x09U:
+      out += "\\t";
+      break;
+    default:
+      if (byte < 0x20U) {
+        append_unicode_escape(out, byte);
+      } else {
+        out.push_back(static_cast<char>(byte));
+      }
+      break;
+  }
+}
+
+// Emits one decoded code point using the canonical representation: short or
+// \u escapes for ASCII specials, raw UTF-8 when ascii_only is false, and
+// lower case \u escapes (with surrogate pairs above the BMP) when ascii_only
+// is true.
+inline void append_canonical_codepoint(std::string& out,
+                                       std::uint32_t codepoint,
+                                       bool ascii_only) {
+  if (codepoint < 0x80U) {
+    append_canonical_ascii_byte(out, static_cast<unsigned char>(codepoint));
+    return;
+  }
+  if (!ascii_only) {
+    if (codepoint <= 0x7FFU) {
+      out.push_back(static_cast<char>(0xC0U | (codepoint >> 6U)));
+      out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+    } else if (codepoint <= 0xFFFFU) {
+      out.push_back(static_cast<char>(0xE0U | (codepoint >> 12U)));
+      out.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
+      out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+    } else {
+      out.push_back(static_cast<char>(0xF0U | (codepoint >> 18U)));
+      out.push_back(static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3FU)));
+      out.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
+      out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+    }
+    return;
+  }
+  if (codepoint <= 0xFFFFU) {
+    append_unicode_escape(out, codepoint);
+    return;
+  }
+  const std::uint32_t adjusted = codepoint - 0x10000U;
+  append_unicode_escape(out, 0xD800U + (adjusted >> 10U));
+  append_unicode_escape(out, 0xDC00U + (adjusted & 0x3FFU));
+}
+
+inline int canonical_hex_value(unsigned char byte) noexcept {
+  if (byte >= '0' && byte <= '9') {
+    return static_cast<int>(byte - '0');
+  }
+  if (byte >= 'a' && byte <= 'f') {
+    return static_cast<int>(byte - 'a' + 10);
+  }
+  if (byte >= 'A' && byte <= 'F') {
+    return static_cast<int>(byte - 'A' + 10);
+  }
+  return -1;
+}
+
+inline bool canonical_parse_hex4(std::string_view text, std::size_t pos,
+                                 std::uint32_t& out) noexcept {
+  if (pos + 4 > text.size()) {
     return false;
   }
-  return !ascii_only || byte < 0x80U;
+  std::uint32_t value = 0;
+  for (std::size_t i = 0; i < 4; ++i) {
+    const int digit =
+        canonical_hex_value(static_cast<unsigned char>(text[pos + i]));
+    if (digit < 0) {
+      return false;
+    }
+    value = (value << 4U) | static_cast<std::uint32_t>(digit);
+  }
+  out = value;
+  return true;
+}
+
+// Fused decoder and canonical encoder for an escaped JSON string body. Every
+// byte is validated by the scanner before the writer runs; an unexpected
+// malformed sequence returns false so the caller can fall back to the scalar
+// decoder and preserve its exact diagnostics.
+inline bool append_canonical_escaped_body(std::string& out,
+                                          std::string_view text,
+                                          bool ascii_only) {
+  const char* const data = text.data();
+  const std::size_t size = text.size();
+  std::size_t run = 0;
+  std::size_t scan = 0;
+  while (scan < size) {
+    const std::size_t length = size - scan < 64 ? size - scan : 64;
+    std::uint64_t special =
+        canonical_escape_mask(data + scan, length, ascii_only);
+    if (run > scan) {
+      const std::size_t skip = run - scan;
+      special =
+          skip >= length ? 0 : special & ~canonical_prefix_mask(skip);
+    }
+    while (special != 0) {
+      const std::size_t bit =
+          static_cast<std::size_t>(std::countr_zero(special));
+      const std::size_t hit = scan + bit;
+      if (hit > run) {
+        out.append(data + run, hit - run);
+      }
+      const unsigned char byte = static_cast<unsigned char>(data[hit]);
+      std::size_t next = hit;
+      if (byte == '\\') {
+        if (hit + 1 >= size) {
+          return false;
+        }
+        const char escaped = data[hit + 1];
+        next = hit + 2;
+        switch (escaped) {
+          case '"':
+            out += "\\\"";
+            break;
+          case '\\':
+            out += "\\\\";
+            break;
+          case '/':
+            out.push_back('/');
+            break;
+          case 'b':
+            out += "\\b";
+            break;
+          case 'f':
+            out += "\\f";
+            break;
+          case 'n':
+            out += "\\n";
+            break;
+          case 'r':
+            out += "\\r";
+            break;
+          case 't':
+            out += "\\t";
+            break;
+          case 'u': {
+            std::uint32_t first = 0;
+            if (!canonical_parse_hex4(text, hit + 2, first)) {
+              return false;
+            }
+            std::uint32_t codepoint = first;
+            next = hit + 6;
+            if (first >= 0xD800U && first <= 0xDBFFU) {
+              if (hit + 12 > size || text[hit + 6] != '\\' ||
+                  text[hit + 7] != 'u') {
+                return false;
+              }
+              std::uint32_t second = 0;
+              if (!canonical_parse_hex4(text, hit + 8, second)) {
+                return false;
+              }
+              if (second < 0xDC00U || second > 0xDFFFU) {
+                return false;
+              }
+              codepoint = 0x10000U + ((first - 0xD800U) << 10U) +
+                          (second - 0xDC00U);
+              next = hit + 12;
+            } else if (first >= 0xDC00U && first <= 0xDFFFU) {
+              return false;
+            }
+            append_canonical_codepoint(out, codepoint, ascii_only);
+            break;
+          }
+          default:
+            return false;
+        }
+      } else if (byte >= 0x80U) {
+        std::size_t utf8_length = 0;
+        const std::uint32_t codepoint =
+            decode_utf8(text, hit, utf8_length);
+        if (codepoint == 0) {
+          return false;
+        }
+        append_canonical_codepoint(out, codepoint, ascii_only);
+        next = hit + utf8_length;
+      } else {
+        // Raw control bytes and quotes cannot occur inside a validated token.
+        return false;
+      }
+      run = next;
+      if (next >= scan + length) {
+        special = 0;
+      } else {
+        special &= ~canonical_prefix_mask(next - scan);
+      }
+    }
+    scan += length;
+  }
+  if (run < size) {
+    out.append(data + run, size - run);
+  }
+  return true;
 }
 
 inline void append_canonical_string(std::string& out, std::string_view text,
                                     bool ascii_only) {
   out.push_back('"');
-  std::size_t pos = 0;
-  while (pos < text.size()) {
-    const std::size_t start = pos;
-    while (pos < text.size() &&
-           canonical_plain_byte(static_cast<unsigned char>(text[pos]),
-                                ascii_only)) {
-      ++pos;
+  const char* const data = text.data();
+  const std::size_t size = text.size();
+  std::size_t run = 0;
+  std::size_t scan = 0;
+  while (scan < size) {
+    const std::size_t length = size - scan < 64 ? size - scan : 64;
+    std::uint64_t special =
+        canonical_escape_mask(data + scan, length, ascii_only);
+    if (run > scan) {
+      const std::size_t skip = run - scan;
+      special =
+          skip >= length ? 0 : special & ~canonical_prefix_mask(skip);
     }
-    if (pos != start) {
-      out.append(text.data() + start, pos - start);
-    }
-    if (pos == text.size()) {
-      break;
-    }
-    const unsigned char byte = static_cast<unsigned char>(text[pos]);
-    if (byte < 0x80U) {
-      switch (byte) {
-        case 0x22U:
-          out += "\\\"";
-          break;
-        case 0x5CU:
-          out += "\\\\";
-          break;
-        case 0x08U:
-          out += "\\b";
-          break;
-        case 0x0CU:
-          out += "\\f";
-          break;
-        case 0x0AU:
-          out += "\\n";
-          break;
-        case 0x0DU:
-          out += "\\r";
-          break;
-        case 0x09U:
-          out += "\\t";
-          break;
-        default:
-          append_unicode_escape(out, byte);
-          break;
+    while (special != 0) {
+      const std::size_t bit =
+          static_cast<std::size_t>(std::countr_zero(special));
+      const std::size_t hit = scan + bit;
+      if (hit > run) {
+        out.append(data + run, hit - run);
       }
-      ++pos;
-      continue;
+      const unsigned char byte = static_cast<unsigned char>(data[hit]);
+      std::size_t next = hit + 1;
+      if (byte < 0x80U) {
+        append_canonical_ascii_byte(out, byte);
+      } else {
+        std::size_t utf8_length = 0;
+        const std::uint32_t codepoint =
+            decode_utf8(text, hit, utf8_length);
+        if (codepoint == 0) {
+          append_unicode_escape(out, byte);
+        } else {
+          append_canonical_codepoint(out, codepoint, ascii_only);
+          next = hit + utf8_length;
+        }
+      }
+      run = next;
+      if (next >= scan + length) {
+        special = 0;
+      } else {
+        special &= ~canonical_prefix_mask(next - scan);
+      }
     }
-    std::size_t length = 0;
-    const std::uint32_t codepoint = decode_utf8(text, pos, length);
-    if (codepoint == 0) {
-      append_unicode_escape(out, byte);
-      ++pos;
-      continue;
-    }
-    if (codepoint <= 0xFFFFU) {
-      append_unicode_escape(out, codepoint);
-    } else {
-      const std::uint32_t adjusted = codepoint - 0x10000U;
-      append_unicode_escape(out, 0xD800U + (adjusted >> 10U));
-      append_unicode_escape(out, 0xDC00U + (adjusted & 0x3FFU));
-    }
-    pos += length;
+    scan += length;
+  }
+  if (run < size) {
+    out.append(data + run, size - run);
   }
   out.push_back('"');
 }
@@ -623,6 +846,16 @@ class canonical_writer {
       append_canonical_string(out, body, true);
       return true;
     }
+    const std::string_view body = input_.substr(
+        item.begin + 1,
+        static_cast<std::size_t>(item.end - item.begin - 2));
+    const std::size_t saved = out.size();
+    out.push_back('"');
+    if (append_canonical_escaped_body(out, body, options_.ascii_only)) {
+      out.push_back('"');
+      return true;
+    }
+    out.resize(saved);
     if (!decode_token_string(input_, item, scratch_, error)) {
       return false;
     }
