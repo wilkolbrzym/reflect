@@ -23,6 +23,7 @@ that points to the pages below.
 | [errors-and-options.md](errors-and-options.md) | `result<T>`, error codes, diagnostics, parse options, duplicate policies, limits |
 | [dom.md](dom.md) | DOM parsing, value access, checked access, JSON Pointer, parity helpers, padded input and `dom::parser` facade |
 | [ondemand.md](ondemand.md) | Lazy on-demand parsing, views, lifetimes, checked getters, typed extraction |
+| [lazy-scan.md](lazy-scan.md) | Experimental stage-1 lazy scan, chosen accessor/allocation contract, differences from on-demand |
 | [typed-reflection.md](typed-reflection.md) | `reflect_fields`, `reflect_enum`, `reflect_bases`, typed parse/stringify |
 | [serialization.md](serialization.md) | `write_options`, `stringify`, `stringify_to` |
 | [clean.md](clean.md) | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |

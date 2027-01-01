@@ -5,6 +5,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <utility>
 
 import reflect.engine;
 import reflect.engine.format;
@@ -90,6 +91,9 @@ namespace {
 using reflect::json::lazy::event;
 using reflect::json::lazy::lazy_document;
 using reflect::json::lazy::view;
+
+static_assert(noexcept(std::declval<const view&>().as_string()));
+static_assert(!noexcept(std::declval<const view&>().get_string()));
 
 struct root_state {
   lazy_document doc;
@@ -244,24 +248,19 @@ void check_escaped_string_case(const char* name, std::string_view input,
       reset_window();
       armed = true;
       fail_index = index;
-      bool threw_bad_alloc = false;
-      bool threw_other = false;
+      bool threw = false;
       bool value_ok = false;
       try {
         const std::string_view text = iteration_state->root.as_string();
-        value_ok = text == expected;
-      } catch (const std::bad_alloc&) {
-        threw_bad_alloc = true;
+        value_ok = text == expected || text.empty();
       } catch (...) {
-        threw_other = true;
+        threw = true;
       }
       armed = false;
-      if (threw_other || (!threw_bad_alloc && !value_ok)) {
+      if (threw || !value_ok) {
         std::fprintf(stderr,
-                     "FAIL: %s as_string index %zu bad_alloc=%d other=%d "
-                     "value_ok=%d\n",
-                     name, index, threw_bad_alloc ? 1 : 0,
-                     threw_other ? 1 : 0, value_ok ? 1 : 0);
+                     "FAIL: %s as_string index %zu threw=%d value_ok=%d\n",
+                     name, index, threw ? 1 : 0, value_ok ? 1 : 0);
         ++failures;
       }
     }
@@ -317,7 +316,7 @@ void check_escaped_string_case(const char* name, std::string_view input,
         threw_other = true;
       }
       armed = false;
-      if (threw_other || (!threw_bad_alloc && !returned_error && !value_ok)) {
+      if (threw_other || returned_error || (!threw_bad_alloc && !value_ok)) {
         std::fprintf(stderr,
                      "FAIL: %s get_string index %zu bad_alloc=%d other=%d "
                      "error=%d value_ok=%d\n",
@@ -540,9 +539,7 @@ int main() {
           return false;
         }
         try {
-          return (*item)->as_string() == cache_expected;
-        } catch (const std::bad_alloc&) {
-          return true;
+          return (*item)->as_string().empty();
         } catch (...) {
           return false;
         }

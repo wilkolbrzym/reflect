@@ -152,3 +152,13 @@ ctest --test-dir build/gcc-debug -L '^examples$' --output-on-failure
 - The former single-page guide at `docs/usage.md` is now an index over
   `docs/usage/`; section content moved to the focused pages listed in
   [README.md](README.md).
+- Experimental `reflect.json.lazy_scan` keeps the #597 accessor return shapes:
+  `find_field`/`find_field_unordered`/`at_index` return
+  `result<std::optional<view>>`, `count_elements()` is a `noexcept`
+  `result<std::size_t>`, and `root()` returns `result<view>` consuming the
+  root event. `view::as_string()` is now `noexcept` and returns empty on
+  non-string, decode allocation failure, or defensive decode failure; migrate
+  callers that caught `std::bad_alloc` (or `std::runtime_error`) from
+  `as_string()` to `get_string()`, which returns checked diagnostics and
+  propagates `std::bad_alloc` on allocation failure. See
+  [lazy-scan.md](lazy-scan.md).
