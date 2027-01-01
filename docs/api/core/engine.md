@@ -119,6 +119,8 @@ struct error {
   error(std::size_t offset, std::string message, error_code code,
         std::uint32_t line = 0, std::uint32_t column = 0,
         std::string path = {});
+
+  bool has_location() const noexcept;
 };
 ```
 
@@ -129,6 +131,10 @@ struct error {
   Columns count bytes, not Unicode code points; only `\n` starts a new line.
 - `path`: pointer-like path with `~0` for `~` and `~1` for `/`, for example
   `/address/zip` or `/scores/1`.
+- `has_location()` returns `line != 0`. `line == 0` is the unlocated sentinel;
+  `offset == 0` can be a real location at byte 0 or an unlocated fallback, so
+  callers that need to distinguish the two must check `has_location()` rather
+  than `offset`.
 
 ### `locate_error`
 
@@ -726,6 +732,7 @@ void push_member(std::string_view key, std::uint32_t value);
 void push_member_range(std::uint32_t key_offset, std::uint32_t key_length,
                        std::uint32_t value);
 std::uint32_t make_object_since(std::size_t mark);
+void truncate_members(std::size_t mark) noexcept;
 
 struct range_entry {
   std::uint32_t key_offset = 0;
@@ -774,6 +781,8 @@ Semantics and caveats:
   `make_object_since(mark)` turn entries appended since `mark` into a
   container; `element_at` returns 0 out of range. Callers must not let a nested
   container append to the same store between a mark and its `make_*_since`.
+  `truncate_members(mark)` drops entries appended at or after `mark` and
+  ignores marks beyond the current member count.
 - `member_key`/`member_key_equals` validate bounds; `member_key_equals`
   returns true for an empty key and `length == 0`. `find_member_duplicate`
   searches `[begin, end)` and returns the first matching member index or

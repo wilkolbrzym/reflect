@@ -52,14 +52,17 @@ int main() {
 }
 ```
 
-`dom::parser::parse` accepts `std::string_view`, `padded_string`, and
-`padded_string_view`; the padded overloads route through the parser's padded
-entry points and require 64 readable bytes past the logical input, while the
-`std::string_view` overloads never read past `size()`. `parse_many`, `validate`,
-and `is_valid` forward to the same parser/stream contracts as the top-level
-APIs. `padded_string` is move-only, exposes zero-filled readable padding, and
-reuses its allocation through `assign()` and `reserve()`. See
-[dom.md](../api/json/dom.md) for the full facade contract.
+`dom::parser` accepts `std::string_view`, `padded_string`, and
+`padded_string_view` across `parse`, `parse_into`, `validate`, `is_valid`,
+`validate_dom`, `parse_many`, and `validate_many`, with stored or explicit
+`parse_options` (and the existing format/`stream_options` overloads for
+streams). Padded parse variants route through the parser's padded entry points
+and require 64 readable bytes past the logical input; borrowed parse depends on
+that tail for zero-copy scanning. `std::string_view` overloads never read past
+`size()`, and validation/stream padded overloads forward only the logical
+`view()` bytes without reading padding. `padded_string` is move-only, exposes
+zero-filled readable padding, and reuses its allocation through `assign()` and
+`reserve()`. See [dom.md](../api/json/dom.md) for the full facade contract.
 
 ## DOM value API
 

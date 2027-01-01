@@ -1334,6 +1334,16 @@ auto reflect_fields(const reflection_breadth_t&) {
 static_assert(reflect::engine::detail::reflection_supported<
               reflection_breadth_t>());
 static_assert(!reflect::engine::detail::reflection_supported<int*>());
+static_assert(reflect::engine::detail::reflection_supported_v<
+              reflection_breadth_t>);
+static_assert(!reflect::engine::detail::reflection_supported_v<int*>);
+static_assert(reflect::engine::detail::reflection_supported_v<
+              reflection_breadth_t> ==
+              reflect::engine::detail::reflection_supported<
+                  reflection_breadth_t>());
+static_assert(reflect::engine::detail::reflection_supported_v<int*> ==
+              reflect::engine::detail::reflection_supported<int*>());
+static_assert(reflect::engine::field_names_unique_v<reflection_empty_t>);
 static_assert(reflect::engine::detail::unsupported_type_message<int*>().find(
                   "int") != std::string_view::npos);
 static_assert(reflect::engine::detail::unsupported_type_message<int*>().find(

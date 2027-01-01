@@ -903,6 +903,327 @@ void expect_fast_slow_error_parity(std::string_view input,
       check_eq(doc.root().key_at(3), std::string_view{"b"});
     }};
 
+// @test parser.object.nested_member_staging
+[[maybe_unused]] static const registrar test_parser_object_nested_member_staging{
+    "parser.object.nested_member_staging", [] {
+      const std::string_view cases[] = {
+          R"({"a":1,"b":{"c":2},"d":3})",
+          R"({"a":1,"b":[{"c":2}],"d":3})",
+          R"({"a":1,"b":{},"c":2})",
+          R"({"a":1,"b":[],"c":2})",
+          R"({"a":1,"b":[[{"c":2}]],"d":[1,2]})",
+          R"({"a\"b":1,"c":{"d":2},"e":3})",
+          R"({"":[{"x":1}],"tail":2})",
+          R"({"id":0,"tags":["alpha","beta","gamma"],"meta":{"active":true,"scores":[1.5,2.5,3.5],"info":{"level":3,"label":"nested-node"}}})",
+      };
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      for (const std::string_view input : cases) {
+        const document fast = parse_ok(input);
+        check_eq(reflect::json::stringify(fast), std::string{input});
+        check_eq(fnv1a64(reflect::json::stringify(fast)), fnv1a64(input));
+        auto slow = reflect::json::parse(input, slow_options);
+        check(slow.has_value(), "full parser accepts nested staging case");
+        if (slow) {
+          check_eq(reflect::json::stringify(*slow), std::string{input});
+          check_eq(slow->node_count(), fast.node_count());
+        }
+      }
+      const document record = parse_ok(cases[7]);
+      check_eq(record.root().size(), std::size_t{3});
+      check_eq(record.root().key_at(0), std::string_view{"id"});
+      check_eq(record.root().key_at(1), std::string_view{"tags"});
+      check_eq(record.root().key_at(2), std::string_view{"meta"});
+      check_eq(record.root()["tags"][2].as_string(),
+               std::string_view{"gamma"});
+      check_eq(record.root()["meta"].size(), std::size_t{3});
+      check_eq(record.root()["meta"].key_at(0), std::string_view{"active"});
+      check_eq(record.root()["meta"].key_at(1), std::string_view{"scores"});
+      check_eq(record.root()["meta"].key_at(2), std::string_view{"info"});
+      check_eq(record.root()["meta"]["scores"][1].as_double(), 2.5);
+      check_eq(record.root()["meta"]["info"]["level"].as_int64(),
+               std::int64_t{3});
+      check_eq(record.root()["meta"]["info"]["label"].as_string(),
+               std::string_view{"nested-node"});
+    }};
+
+// @test parser.object.nested_member_duplicates
+[[maybe_unused]] static const registrar test_parser_object_nested_member_duplicates{
+    "parser.object.nested_member_duplicates", [] {
+      const std::string_view input = R"({"a":1,"b":{"c":2},"a":3,"b":4})";
+      const document last = parse_ok(input);
+      check_eq(reflect::json::stringify(last),
+               std::string{R"({"a":3,"b":4})"});
+      check_eq(last.root().key_at(0), std::string_view{"a"});
+      check_eq(last.root().key_at(1), std::string_view{"b"});
+
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first = reflect::json::parse(input, first_options);
+      check(first.has_value(), "first_wins accepts duplicate after nested");
+      if (first) {
+        check_eq(reflect::json::stringify(*first),
+                 std::string{R"({"a":1,"b":{"c":2}})"});
+      }
+
+      reflect::engine::format::parse_options reject_options;
+      reject_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      auto rejected = reflect::json::parse(input, reject_options);
+      check(!rejected.has_value(), "reject duplicate after nested fails");
+      if (!rejected) {
+        check_eq(rejected.error().offset, std::size_t{19});
+        check_eq(rejected.error().code,
+                 reflect::engine::error_code::duplicate_key);
+        check_eq(std::string_view{rejected.error().message},
+                 std::string_view{"duplicate object key"});
+      }
+
+      const document duplicate_value =
+          parse_ok(R"({"a":{"c":1},"b":2,"a":3})");
+      check_eq(reflect::json::stringify(duplicate_value),
+               std::string{R"({"a":3,"b":2})"});
+      check_eq(reflect::json::stringify(parse_ok(
+                   R"({"a":[1],"b":{"c":2},"a":[2,3]})")),
+               std::string{R"({"a":[2,3],"b":{"c":2}})"});
+    }};
+
+// @test parser.object.nested_member_errors
+[[maybe_unused]] static const registrar test_parser_object_nested_member_errors{
+    "parser.object.nested_member_errors", [] {
+      const std::string_view inputs[] = {
+          R"({"a":1,"b":{)",
+          R"({"a":1,"b":{"c":2}",)",
+          R"({"a":1,"b":[1,)}",
+          R"({"a":1,"b":{"c":2},})",
+          R"({"a":1,"b":{"c":2})",
+          R"({"a":1,"b":[{"c":2}],"d")",
+      };
+      for (const std::string_view input : inputs) {
+        auto fast = reflect::json::parse(input);
+        check(!fast.has_value(), "malformed nested object fails");
+        if (fast) {
+          continue;
+        }
+        reflect::engine::format::parse_options slow_options;
+        slow_options.duplicates =
+            reflect::engine::format::duplicate_keys::reject;
+        auto slow = reflect::json::parse(input, slow_options);
+        check(!slow.has_value(), "full parser rejects malformed nested input");
+        if (!slow) {
+          check_eq(fast.error().offset, slow.error().offset);
+          check_eq(std::string_view{fast.error().message},
+                   std::string_view{slow.error().message});
+          check_eq(fast.error().code, slow.error().code);
+        }
+      }
+    }};
+
+// @test parser.object.nested_member_wide_deep_spill
+[[maybe_unused]] static const registrar
+    test_parser_object_nested_member_wide_deep_spill{
+    "parser.object.nested_member_wide_deep_spill", [] {
+      std::string wide = "{";
+      for (int i = 0; i < 70; ++i) {
+        if (i != 0) {
+          wide.push_back(',');
+        }
+        wide += "\"k";
+        wide += std::to_string(i);
+        wide += "\":";
+        wide += std::to_string(i);
+      }
+      wide += ",\"nested\":{\"leaf\":[1,2,3]},\"tail\":99}";
+      const document wide_doc = parse_ok(wide);
+      check_eq(wide_doc.root().size(), std::size_t{72});
+      check_eq(wide_doc.root().key_at(0), std::string_view{"k0"});
+      check_eq(wide_doc.root().key_at(69), std::string_view{"k69"});
+      check_eq(wide_doc.root().key_at(70), std::string_view{"nested"});
+      check_eq(wide_doc.root().key_at(71), std::string_view{"tail"});
+      check_eq(wide_doc.root()["nested"]["leaf"][2].as_int64(),
+               std::int64_t{3});
+      check_eq(wide_doc.root()["tail"].as_int64(), std::int64_t{99});
+      check_eq(reflect::json::stringify(wide_doc), wide);
+
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first = reflect::json::parse(wide, first_options);
+      check(first.has_value(), "wide first_wins parse");
+      if (first) {
+        check_eq(reflect::json::stringify(*first), wide);
+      }
+
+      const auto wide_prefix = [] {
+        std::string text;
+        for (int i = 0; i < 20; ++i) {
+          if (i != 0) {
+            text.push_back(',');
+          }
+          text += "\"k";
+          text += std::to_string(i);
+          text += "\":";
+          text += std::to_string(i);
+        }
+        return text;
+      };
+      reflect::engine::format::parse_options reject_options;
+      reject_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+
+      const std::string direct_dup =
+          std::string{"{"} + wide_prefix() +
+          R"(,"k3":300,"nested":{"x":1},"tail":7})";
+      const document direct_last = parse_ok(direct_dup);
+      check_eq(direct_last.root()["k3"].as_int64(), std::int64_t{300});
+      check_eq(direct_last.root()["nested"]["x"].as_int64(),
+               std::int64_t{1});
+      check_eq(direct_last.root()["tail"].as_int64(), std::int64_t{7});
+      check_eq(direct_last.root().size(), std::size_t{22});
+      auto direct_first = reflect::json::parse(direct_dup, first_options);
+      check(direct_first.has_value(), "direct first_wins parse");
+      if (direct_first) {
+        check_eq(direct_first->root()["k3"].as_int64(), std::int64_t{3});
+        check_eq(direct_first->root().size(), std::size_t{22});
+      }
+      auto direct_reject = reflect::json::parse(direct_dup, reject_options);
+      check(!direct_reject.has_value(), "direct duplicate rejects");
+      if (!direct_reject) {
+        check_eq(direct_reject.error().code,
+                 reflect::engine::error_code::duplicate_key);
+      }
+
+      const std::string direct_dup_object =
+          std::string{"{"} + wide_prefix() +
+          R"(,"k3":{"y":2},"tail":7})";
+      const document direct_object_last = parse_ok(direct_dup_object);
+      check_eq(direct_object_last.root()["k3"]["y"].as_int64(),
+               std::int64_t{2});
+      check_eq(direct_object_last.root()["tail"].as_int64(),
+               std::int64_t{7});
+      check_eq(direct_object_last.root().size(), std::size_t{21});
+      auto direct_object_first =
+          reflect::json::parse(direct_dup_object, first_options);
+      check(direct_object_first.has_value(),
+            "direct container duplicate first_wins parse");
+      if (direct_object_first) {
+        check_eq(direct_object_first->root()["k3"].as_int64(),
+                 std::int64_t{3});
+        check_eq(direct_object_first->root().size(), std::size_t{21});
+      }
+      auto direct_object_reject =
+          reflect::json::parse(direct_dup_object, reject_options);
+      check(!direct_object_reject.has_value(),
+            "direct container duplicate rejects");
+      if (!direct_object_reject) {
+        check_eq(direct_object_reject.error().code,
+                 reflect::engine::error_code::duplicate_key);
+      }
+
+      const std::string direct_array_object =
+          std::string{"{"} + wide_prefix() +
+          R"(,"arr":[{"q":1}],"tail":8})";
+      const document direct_array_doc = parse_ok(direct_array_object);
+      check_eq(direct_array_doc.root()["arr"][0]["q"].as_int64(),
+               std::int64_t{1});
+      check_eq(direct_array_doc.root()["tail"].as_int64(), std::int64_t{8});
+      check_eq(direct_array_doc.root().size(), std::size_t{22});
+      check_eq(reflect::json::stringify(direct_array_doc),
+               direct_array_object);
+
+      const std::string spilled_dup =
+          std::string{"{"} + wide_prefix() +
+          R"(,"nested":{"x":1},"k3":300,"extra":7})";
+      const document last = parse_ok(spilled_dup);
+      check_eq(last.root()["k0"].as_int64(), std::int64_t{0});
+      check_eq(last.root()["k3"].as_int64(), std::int64_t{300});
+      check_eq(last.root()["nested"]["x"].as_int64(), std::int64_t{1});
+      check_eq(last.root()["extra"].as_int64(), std::int64_t{7});
+      check_eq(last.root().size(), std::size_t{22});
+      auto spilled_first = reflect::json::parse(spilled_dup, first_options);
+      check(spilled_first.has_value(), "spilled first_wins parse");
+      if (spilled_first) {
+        check_eq(spilled_first->root()["k3"].as_int64(), std::int64_t{3});
+        check_eq(spilled_first->root().size(), std::size_t{22});
+      }
+      auto spilled_reject =
+          reflect::json::parse(spilled_dup, reject_options);
+      check(!spilled_reject.has_value(), "spilled duplicate rejects");
+      if (!spilled_reject) {
+        check_eq(spilled_reject.error().code,
+                 reflect::engine::error_code::duplicate_key);
+      }
+
+      std::string deep;
+      const int levels = 24;
+      for (int i = 0; i < levels; ++i) {
+        deep += "{\"id\":";
+        deep += std::to_string(i);
+        deep += ",\"next\":";
+      }
+      deep += R"({"leaf":true})";
+      deep.append(static_cast<std::size_t>(levels), '}');
+      const document deep_doc = parse_ok(deep);
+      value cursor = deep_doc.root();
+      for (int i = 0; i < levels; ++i) {
+        check_eq(cursor["id"].as_int64(), std::int64_t{i});
+        cursor = cursor["next"];
+      }
+      check_eq(cursor["leaf"].as_bool(), true);
+      check_eq(reflect::json::stringify(deep_doc), deep);
+    }};
+
+// @test parser.object.nested_member_staging_workspace
+[[maybe_unused]] static const registrar test_parser_object_nested_member_workspace{
+    "parser.object.nested_member_staging_workspace", [] {
+      const std::string_view input =
+          R"([{"id":0,"tags":["alpha","beta"],"meta":{"active":true,"scores":[1.5,2.5],"info":{"level":1,"label":"x"}}},)"
+          R"({"id":1,"tags":["gamma"],"meta":{"active":false,"scores":[3.5],"info":{"level":2,"label":"y"}}}])";
+      reflect::json::parser::workspace workspace;
+      auto parsed = reflect::json::parser::parse(input, {}, workspace);
+      check(parsed.has_value(), "workspace nested parse succeeds");
+      if (parsed) {
+        check_eq(parsed->root().size(), std::size_t{2});
+        check_eq(reflect::json::stringify(*parsed), std::string{input});
+      }
+      check(workspace.pending_members().empty(),
+            "nested objects within local staging leave pending buffer empty");
+      check_eq(workspace.pending_members().capacity(), std::size_t{0});
+
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      reflect::json::parser::workspace slow_workspace;
+      auto slow = reflect::json::parser::parse(input, slow_options,
+                                               slow_workspace);
+      check(slow.has_value(), "full workspace nested parse succeeds");
+      check_eq(slow_workspace.pending_members().capacity(), std::size_t{0});
+
+      std::string wide = "{";
+      for (int i = 0; i < 20; ++i) {
+        if (i != 0) {
+          wide.push_back(',');
+        }
+        wide += "\"k";
+        wide += std::to_string(i);
+        wide += "\":";
+        wide += std::to_string(i);
+      }
+      wide += ",\"nested\":{\"leaf\":true}}";
+      reflect::json::parser::workspace spill_workspace;
+      auto spilled = reflect::json::parser::parse(wide, {}, spill_workspace);
+      check(spilled.has_value(), "wide workspace parse succeeds");
+      if (spilled) {
+        check_eq(reflect::json::stringify(*spilled), wide);
+      }
+      check(spill_workspace.pending_members().empty(),
+            "spilled staging leaves pending buffer empty after finish");
+      check(spill_workspace.pending_members().capacity() >= std::size_t{20},
+            "wide object spills into pending storage");
+    }};
+
 // @test parser.object.error.unterminated_open
 [[maybe_unused]] static const registrar test_parser_object_error_unterminated_open{
     "parser.object.error.unterminated_open", [] {

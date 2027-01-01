@@ -359,6 +359,10 @@ consteval bool reflection_supported() {
 }
 
 template <class T>
+inline constexpr bool reflection_supported_v =
+    engine::detail::reflection_supported_v<T>;
+
+template <class T>
 consteval std::string_view unsupported_type_message() {
   return __PRETTY_FUNCTION__;
 }
@@ -5834,7 +5838,7 @@ engine::result<T> read_object_legacy(const read_context& ctx,
           }
           using member_type =
               std::remove_cvref_t<decltype(out.*(item.member))>;
-          static_assert(reflection_supported<member_type>(),
+          static_assert(reflection_supported_v<member_type>,
                         unsupported_field_message<T, member_type>());
           std::optional<value> found = input.find(item.name);
           if (!found.has_value()) {
@@ -5902,7 +5906,7 @@ engine::result<T> read_inherited_object(const read_context& ctx,
         }
         declared_names.push_back(name);
         using member_type = std::remove_cvref_t<decltype(member)>;
-        static_assert(reflection_supported<member_type>(),
+        static_assert(reflection_supported_v<member_type>,
                       unsupported_field_message<bare, member_type>());
         std::optional<value> found = input.find(name);
         if (!found.has_value()) {
