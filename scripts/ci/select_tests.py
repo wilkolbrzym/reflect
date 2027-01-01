@@ -671,6 +671,7 @@ TEST_LABEL_MAP = {
     "tests/simd/test_simd_avx512.cpp": {"simd"},
     "tests/scanner/test_scanner.cpp": {"scanner"},
     "tests/ondemand/test_ondemand.cpp": {"ondemand"},
+    "tests/ondemand/test_ondemand_gap.cpp": {"ondemand"},
     "tests/ondemand/test_lazy_scan.cpp": {"lazy_scan"},
     "tests/stream/test_stream.cpp": {"stream"},
     "tests/stream/test_validate.cpp": {"validate"},
