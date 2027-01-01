@@ -225,12 +225,23 @@ std::size_t count_elements(const engine::document&) noexcept;
   `expected array`, `expected object`, `expected boolean`, `expected integer`,
   `expected number`, `expected string`. Default/missing/out-of-range handles
   are null, so checked container helpers report `type_mismatch` on them.
+- The container helpers `get_array` and `get_object` delegate to
+  `engine::value::get_array`/`get_object`; their document overloads delegate to
+  `engine::document::get_array`/`get_object` and return the checked
+  `engine::value` handle.
 - The scalar helpers `get_bool`, `get_int64`, `get_double`, and `get_string`
   delegate to `engine::value::get_bool`, `get_int64`, `get_double`, and
   `get_string`; their document overloads delegate to the matching
-  `engine::document` forwarding accessors. See
-  [core/engine.md](../core/engine.md#class-value) for the full checked scalar
-  contract.
+  `engine::document` forwarding accessors. `engine::value` and
+  `engine::document` also provide reflection-independent narrow signed getters
+  (`get_int32/16/8`), unsigned getters (`get_uint64/32/16/8`), and the
+  predicates/`as_*` forwarding surface documented in
+  [core/engine.md](../core/engine.md#class-value). Generic `get<T>()`,
+  `get_path<T>()`, and typed conversion remain in this module because
+  `reflect.engine` does not import `reflect.engine.reflection`.
+- DOM nodes do not retain per-node source lexeme views, so there is no
+  `get_raw_json_string`/`raw` equivalent in this layer; use `get_string`/
+  `as_string` for decoded string content and the serializer for JSON text.
 - `get_int64` requires `kind::integer`; integers stored as double are
   `type_mismatch`.
 - `get_double` accepts any number (integer or floating) and returns its double

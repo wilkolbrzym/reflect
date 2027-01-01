@@ -6221,4 +6221,76 @@ std::string od_repeat_inner_message(int depth, std::string_view leaf) {
       }
     }};
 
+// @test ondemand.owning_document.state_and_lookup_forwarding
+[[maybe_unused]] static const registrar test_ondemand_owning_forwarding{
+    "ondemand.owning_document.state_and_lookup_forwarding", [] {
+      using reflect::engine::format::duplicate_keys;
+      using reflect::engine::format::parse_options;
+      const std::string input =
+          R"({"id":7,"name":"box","":9,"nested":{"k":true}})";
+      parse_options options;
+      options.duplicates = duplicate_keys::first_wins;
+      auto owned_result = reflect::json::ondemand::parse_owning(
+          std::string{input}, options);
+      check(owned_result.has_value(), "owning parse with options");
+      if (!owned_result) {
+        return;
+      }
+      owning_document owned = std::move(*owned_result);
+      check(owned.valid(), "owning document valid");
+      check_eq(owned.duplicate_policy(), duplicate_keys::first_wins);
+      document borrowed = parse_doc(input);
+      check_eq(owned.token_count(), borrowed.token_count());
+      check_eq(owned.index().size(), owned.token_count());
+      check_eq(owned.index().size(), borrowed.index().size());
+      check(&owned.index() == &owned.as_document().index(),
+            "owning index exposes internal tape");
+
+      const auto found = owned.find_field("id");
+      check(found.has_value() && found->valid(), "char-array find_field");
+      if (found) {
+        check_eq(*found->get_int64(), std::int64_t{7});
+      }
+      const auto found_unordered = owned.find_field_unordered("name");
+      check(found_unordered.has_value(), "char-array unordered find_field");
+      if (found_unordered) {
+        check_eq(found_unordered->as_string(), std::string_view{"box"});
+      }
+      const auto via_string_view =
+          owned.find_field(std::string_view{"id"});
+      check(via_string_view.has_value(), "string_view find_field");
+      if (via_string_view) {
+        check_eq(*via_string_view->get_int64(), std::int64_t{7});
+      }
+      const auto empty_key = owned.find_field("");
+      check(empty_key.has_value(), "char-array empty key find_field");
+      if (empty_key) {
+        check_eq(*empty_key->get_int64(), std::int64_t{9});
+      }
+      check(!owned.find_field("i").has_value(),
+            "char-array find_field length is exact");
+      check(!owned.find_field("missing").has_value(),
+            "char-array find_field miss");
+      check(!owned.find_field_unordered("missing").has_value(),
+            "char-array unordered find_field miss");
+
+      owning_document default_owned;
+      check(!default_owned.valid(), "default owning document invalid");
+      check_eq(default_owned.token_count(), std::size_t{0});
+      check_eq(default_owned.index().size(), std::size_t{0});
+      check_eq(default_owned.duplicate_policy(),
+               duplicate_keys::last_wins);
+
+      auto scalar_result =
+          reflect::json::ondemand::parse_owning(std::string{"5"});
+      check(scalar_result.has_value(), "scalar owning parse");
+      if (scalar_result) {
+        check(scalar_result->valid(), "scalar owning valid");
+        check_eq(scalar_result->token_count(), std::size_t{1});
+        check_eq(scalar_result->index().size(), std::size_t{1});
+        check(!scalar_result->find_field("x").has_value(),
+              "scalar owning char-array find_field miss");
+      }
+    }};
+
 }  // namespace
