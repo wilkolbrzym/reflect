@@ -934,6 +934,15 @@
       "scope": "tests"
     },
     {
+      "exact": "tests/parser/test_float_format_parity.cpp",
+      "build": true,
+      "suites": [
+        "parser",
+        "serializer"
+      ],
+      "scope": "tests"
+    },
+    {
       "exact": "tests/engine/test_reflection.cpp",
       "build": true,
       "suites": [
