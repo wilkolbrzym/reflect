@@ -22,6 +22,7 @@ module;
 #include <cstring>
 #include <expected>
 #include <limits>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -191,6 +192,23 @@ REFLECT_ALWAYS_INLINE std::uint32_t string_event_bits_16(
 #endif
 
 using pending_member = engine::builder::range_entry;
+
+// Per-object member staging capacity held in parser stack storage. Objects
+// with at most this many members emit their member range once after the
+// object finishes, so nested container values never leave orphan member
+// writes behind. Wider objects flush once to direct builder appends; a
+// container value then rolls those appends back into the workspace pending
+// buffer before parsing the nested container.
+inline constexpr std::size_t local_member_capacity = 12;
+
+// Starts the staged member in stack storage without initializing the unused
+// capacity slots.
+REFLECT_ALWAYS_INLINE void store_local_member(
+    pending_member* entries, std::size_t index, std::uint32_t key_offset,
+    std::uint32_t key_length, std::uint32_t value_index) noexcept {
+  ::new (static_cast<void*>(entries + index))
+      pending_member{key_offset, key_length, value_index};
+}
 
 // Validates one UTF-8 sequence starting at a non-ASCII byte. Returns the
 // sequence length, or zero when the bytes are invalid so the caller falls back
@@ -908,8 +926,19 @@ class parser {
       return true;
     }
 
-    const std::size_t member_start = builder_.member_mark();
+    // local keeps members in stack staging until the object ends. direct
+    // appends wide-object members to the builder directly and rolls them
+    // back to pending before parsing a container value. pending stages the
+    // remaining members in the workspace buffer and emits them once at end.
+    enum class member_stage { local, direct, pending };
     const std::size_t pending_mark = pending_.size();
+    REFLECT_PARSER_INDETERMINATE alignas(pending_member) unsigned char
+        local_storage[sizeof(pending_member) * local_member_capacity];
+    pending_member* const local_members =
+        reinterpret_cast<pending_member*>(local_storage);
+    std::size_t local_count = 0;
+    std::size_t direct_start = 0;
+    member_stage stage = member_stage::local;
     const char* const input_data = data();
     const bool reject =
         options_.duplicates == engine::format::duplicate_keys::reject;
@@ -918,11 +947,20 @@ class parser {
       seen_keys.emplace();
       seen_keys->reserve(8);
     }
-    bool fallback = false;
-    std::size_t direct_count = 0;
     std::uint64_t seen_key_lengths = 0;
 
     while (true) {
+      if (stage == member_stage::local &&
+          local_count == local_member_capacity) {
+        direct_start = builder_.member_count();
+        for (std::size_t i = 0; i < local_count; ++i) {
+          builder_.push_member_range(local_members[i].key_offset,
+                                     local_members[i].key_length,
+                                     local_members[i].value_index);
+        }
+        local_count = 0;
+        stage = member_stage::direct;
+      }
       char next = 0;
       if (!skip_whitespace_peek(next)) {
         pending_.resize(pending_mark);
@@ -985,29 +1023,46 @@ class parser {
           check_duplicate = (seen_key_lengths & length_bit) != 0U;
           seen_key_lengths |= length_bit;
         }
-        if (check_duplicate && !fallback) {
-          const std::size_t current_end = builder_.member_count();
-          for (std::size_t i = member_start; i < current_end; ++i) {
-            if (builder_.member_key_equals(i, key_ptr, key_length)) {
-              duplicate_index = i;
-              duplicate_found = true;
-              break;
+        if (check_duplicate) {
+          if (stage == member_stage::local) {
+            for (std::size_t i = 0; i < local_count; ++i) {
+              const pending_member& entry = local_members[i];
+              if (entry.key_length != key_length) {
+                continue;
+              }
+              const std::string_view existing =
+                  builder_.text_view(entry.key_offset, entry.key_length);
+              if (key_length == 0 ||
+                  std::memcmp(existing.data(), key_ptr, key_length) == 0) {
+                duplicate_index = i;
+                duplicate_found = true;
+                break;
+              }
             }
-          }
-        } else if (check_duplicate) {
-          for (std::size_t i = pending_mark; i < pending_.size(); ++i) {
-            const pending_member& entry = pending_[i];
-            if (entry.key_length != key_length) {
-              continue;
+          } else if (stage == member_stage::direct) {
+            const std::size_t current_end = builder_.member_count();
+            for (std::size_t i = direct_start; i < current_end; ++i) {
+              if (builder_.member_key_equals(i, key_ptr, key_length)) {
+                duplicate_index = i;
+                duplicate_found = true;
+                break;
+              }
             }
-            const std::string_view existing =
-                builder_.text_view(entry.key_offset, entry.key_length);
-            if (key_length == 0 ||
-                std::memcmp(existing.data(), key_ptr, key_length) == 0) {
-              duplicate_index = i;
-              duplicate_found = true;
-              duplicate_in_pending = true;
-              break;
+          } else {
+            for (std::size_t i = pending_mark; i < pending_.size(); ++i) {
+              const pending_member& entry = pending_[i];
+              if (entry.key_length != key_length) {
+                continue;
+              }
+              const std::string_view existing =
+                  builder_.text_view(entry.key_offset, entry.key_length);
+              if (key_length == 0 ||
+                  std::memcmp(existing.data(), key_ptr, key_length) == 0) {
+                duplicate_index = i;
+                duplicate_found = true;
+                duplicate_in_pending = true;
+                break;
+              }
             }
           }
         }
@@ -1031,26 +1086,34 @@ class parser {
         key_arena_.clear();
       }
 
+      if (stage == member_stage::direct) {
+        char value_token = 0;
+        if (skip_whitespace_peek(value_token) &&
+            (value_token == '{' || value_token == '[')) {
+          const std::size_t current_end = builder_.member_count();
+          pending_.reserve(pending_.size() +
+                           (current_end - direct_start));
+          for (std::size_t index = direct_start; index < current_end;
+               ++index) {
+            pending_.push_back(pending_member{
+                builder_.member_key_offset(index),
+                builder_.member_key_length(index),
+                builder_.member_value_index(index)});
+          }
+          builder_.truncate_members(direct_start);
+          stage = member_stage::pending;
+          if (duplicate_found && !duplicate_in_pending) {
+            duplicate_index =
+                pending_mark + (duplicate_index - direct_start);
+            duplicate_in_pending = true;
+          }
+        }
+      }
+
       std::uint32_t member_value = 0;
       if (!parse_value(member_value, depth + 1)) {
         pending_.resize(pending_mark);
         return false;
-      }
-
-      if (!fallback &&
-          builder_.member_count() != member_start + direct_count) {
-        fallback = true;
-        for (std::size_t rel = 0; rel < direct_count; ++rel) {
-          const std::size_t index = member_start + rel;
-          pending_.push_back(pending_member{
-              builder_.member_key_offset(index),
-              builder_.member_key_length(index),
-              builder_.member_value_index(index)});
-        }
-        if (duplicate_found && !duplicate_in_pending) {
-          duplicate_index = pending_mark + (duplicate_index - member_start);
-          duplicate_in_pending = true;
-        }
       }
 
       if (duplicate_found) {
@@ -1059,16 +1122,22 @@ class parser {
             engine::format::duplicate_keys::last_wins) {
           if (duplicate_in_pending) {
             pending_[duplicate_index].value_index = member_value;
+          } else if (stage == member_stage::local) {
+            local_members[duplicate_index].value_index = member_value;
           } else {
             builder_.set_member_value_index(duplicate_index, member_value);
           }
         }
         // first_wins keeps the existing value and ignores the duplicate.
-      } else if (!fallback) {
-        builder_.push_member_range(key_text_offset,
-                                   static_cast<std::uint32_t>(key_length),
-                                   member_value);
-        ++direct_count;
+      } else if (stage == member_stage::local) {
+        store_local_member(local_members, local_count, key_text_offset,
+                           static_cast<std::uint32_t>(key_length),
+                           member_value);
+        ++local_count;
+      } else if (stage == member_stage::direct) {
+        builder_.push_member_range(
+            key_text_offset, static_cast<std::uint32_t>(key_length),
+            member_value);
       } else {
         pending_.push_back(pending_member{
             key_text_offset, static_cast<std::uint32_t>(key_length),
@@ -1092,8 +1161,10 @@ class parser {
       return fail(pos_, "expected ',' or '}'");
     }
 
-    if (!fallback) {
-      out = builder_.make_object_since(member_start);
+    if (stage == member_stage::local) {
+      out = builder_.make_object_from_ranges(local_members, local_count);
+    } else if (stage == member_stage::direct) {
+      out = builder_.make_object_since(direct_start);
     } else {
       const std::size_t count = pending_.size() - pending_mark;
       out = builder_.make_object_from_ranges(
@@ -1989,12 +2060,32 @@ class fast_parser {
       out = builder_.make_object_from(nullptr, 0);
       return true;
     }
-    const std::size_t member_start = builder_.member_mark();
+    // local keeps members in stack staging until the object ends. direct
+    // appends wide-object members to the builder directly and rolls them
+    // back to pending before parsing a container value. pending stages the
+    // remaining members in the workspace buffer and emits them once at end.
+    enum class member_stage { local, direct, pending };
     const std::size_t pending_mark = pending_.size();
-    bool fallback = false;
-    std::size_t direct_count = 0;
+    REFLECT_PARSER_INDETERMINATE alignas(pending_member) unsigned char
+        local_storage[sizeof(pending_member) * local_member_capacity];
+    pending_member* const local_members =
+        reinterpret_cast<pending_member*>(local_storage);
+    std::size_t local_count = 0;
+    std::size_t direct_start = 0;
+    member_stage stage = member_stage::local;
     std::uint64_t seen_key_lengths = 0;
     while (true) {
+      if (stage == member_stage::local &&
+          local_count == local_member_capacity) {
+        direct_start = builder_.member_count();
+        for (std::size_t i = 0; i < local_count; ++i) {
+          builder_.push_member_range(local_members[i].key_offset,
+                                     local_members[i].key_length,
+                                     local_members[i].value_index);
+        }
+        local_count = 0;
+        stage = member_stage::direct;
+      }
       char next = 0;
       if (!skip_ws_peek(next) || next != '"') {
         return false;
@@ -2036,27 +2127,44 @@ class fast_parser {
         check_duplicate = (seen_key_lengths & length_bit) != 0U;
         seen_key_lengths |= length_bit;
       }
-      if (check_duplicate && !fallback) {
-        const std::size_t current_end = builder_.member_count();
-        const std::size_t found = builder_.find_member_duplicate(
-            member_start, current_end, key_offset, key_length);
-        if (found < current_end) {
-          duplicate_index = found;
-          duplicate_found = true;
-        }
-      } else if (check_duplicate) {
-        for (std::size_t i = pending_mark; i < pending_.size(); ++i) {
-          const pending_member& entry = pending_[i];
-          if (entry.key_length != key_length) {
-            continue;
+      if (check_duplicate) {
+        if (stage == member_stage::local) {
+          for (std::size_t i = 0; i < local_count; ++i) {
+            const pending_member& entry = local_members[i];
+            if (entry.key_length != key_length) {
+              continue;
+            }
+            if (key_length == 0 ||
+                builder_.text_range_equals(entry.key_offset, entry.key_length,
+                                           key_offset, key_length)) {
+              duplicate_index = i;
+              duplicate_found = true;
+              break;
+            }
           }
-          if (key_length == 0 ||
-              builder_.text_range_equals(entry.key_offset, entry.key_length,
-                                         key_offset, key_length)) {
-            duplicate_index = i;
+        } else if (stage == member_stage::direct) {
+          const std::size_t current_end = builder_.member_count();
+          const std::size_t found = builder_.find_member_duplicate(
+              direct_start, current_end, key_offset, key_length);
+          if (found < current_end) {
+            duplicate_index = found;
             duplicate_found = true;
-            duplicate_in_pending = true;
-            break;
+          }
+        } else {
+          for (std::size_t i = pending_mark; i < pending_.size(); ++i) {
+            const pending_member& entry = pending_[i];
+            if (entry.key_length != key_length) {
+              continue;
+            }
+            if (key_length == 0 ||
+                builder_.text_range_equals(entry.key_offset,
+                                           entry.key_length, key_offset,
+                                           key_length)) {
+              duplicate_index = i;
+              duplicate_found = true;
+              duplicate_in_pending = true;
+              break;
+            }
           }
         }
       }
@@ -2065,37 +2173,50 @@ class fast_parser {
         return false;
       }
       ++pos_;
+      if (stage == member_stage::direct) {
+        char value_token = 0;
+        if (skip_ws_peek(value_token) &&
+            (value_token == '{' || value_token == '[')) {
+          const std::size_t current_end = builder_.member_count();
+          pending_.reserve(pending_.size() +
+                           (current_end - direct_start));
+          for (std::size_t index = direct_start; index < current_end;
+               ++index) {
+            pending_.push_back(pending_member{
+                builder_.member_key_offset(index),
+                builder_.member_key_length(index),
+                builder_.member_value_index(index)});
+          }
+          builder_.truncate_members(direct_start);
+          stage = member_stage::pending;
+          if (duplicate_found && !duplicate_in_pending) {
+            duplicate_index =
+                pending_mark + (duplicate_index - direct_start);
+            duplicate_in_pending = true;
+          }
+        }
+      }
       std::uint32_t member_value = 0;
       if (!parse_value(member_value, depth + 1)) {
         return false;
-      }
-      if (!fallback &&
-          builder_.member_count() != member_start + direct_count) {
-        fallback = true;
-        for (std::size_t rel = 0; rel < direct_count; ++rel) {
-          const std::size_t index = member_start + rel;
-          pending_.push_back(pending_member{
-              builder_.member_key_offset(index),
-              builder_.member_key_length(index),
-              builder_.member_value_index(index)});
-        }
-        if (duplicate_found && !duplicate_in_pending) {
-          duplicate_index = pending_mark + (duplicate_index - member_start);
-          duplicate_in_pending = true;
-        }
       }
       if (duplicate_found) {
         if (options_.duplicates ==
             engine::format::duplicate_keys::last_wins) {
           if (duplicate_in_pending) {
             pending_[duplicate_index].value_index = member_value;
+          } else if (stage == member_stage::local) {
+            local_members[duplicate_index].value_index = member_value;
           } else {
             builder_.set_member_value_index(duplicate_index, member_value);
           }
         }
-      } else if (!fallback) {
+      } else if (stage == member_stage::local) {
+        store_local_member(local_members, local_count, key_offset, key_length,
+                           member_value);
+        ++local_count;
+      } else if (stage == member_stage::direct) {
         builder_.push_member_range(key_offset, key_length, member_value);
-        ++direct_count;
       } else {
         pending_.push_back(
             pending_member{key_offset, key_length, member_value});
@@ -2114,8 +2235,10 @@ class fast_parser {
       }
       return false;
     }
-    if (!fallback) {
-      out = builder_.make_object_since(member_start);
+    if (stage == member_stage::local) {
+      out = builder_.make_object_from_ranges(local_members, local_count);
+    } else if (stage == member_stage::direct) {
+      out = builder_.make_object_since(direct_start);
     } else {
       const std::size_t count = pending_.size() - pending_mark;
       out = builder_.make_object_from_ranges(

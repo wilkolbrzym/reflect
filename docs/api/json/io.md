@@ -127,6 +127,26 @@ without catching option-validation failures: `write_options` with
 Otherwise `stringify` is non-failing for valid DOM values except resource
 exceptions such as `std::bad_alloc`.
 
+Callers that want option and serialization failures as `result` values can use
+the fallible pattern without changing `write_file` signatures:
+
+```cpp
+const auto validated = reflect::json::validate_write_options(options);
+if (!validated) {
+  return validated;
+}
+const auto text = reflect::json::try_stringify(value, options);
+if (!text) {
+  return text;
+}
+return reflect::json::io::write_text_file(path, *text);
+```
+
+`try_stringify` covers supported typed values and returns the same option,
+conversion, and nesting errors as `result`; `validate_write_options` checks
+options before calling `stringify` for documents or values. `write_file`
+remains unchanged and still propagates serializer exceptions.
+
 ## Ownership and thread safety
 
 Functions take/return ownership of strings or documents and hold no shared
