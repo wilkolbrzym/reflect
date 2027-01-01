@@ -18,6 +18,7 @@ target_sources(
     parser/test_parser.cpp
     parser/test_serializer.cpp
     parser/test_portable_fallbacks.cpp
+    parser/test_float_format_parity.cpp
     engine/test_reflection.cpp
     engine/test_reflection_inheritance.cpp
     architecture/test_architecture.cpp
