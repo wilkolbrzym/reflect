@@ -38,13 +38,19 @@ import reflect.json.stream;
 export namespace reflect::json {
 namespace validate_detail {
 
-// Small documents are dominated by stage-1 scratch setup and event decoding
-// rather than SIMD classification. A compact direct validator handles complete
-// documents up to this size without touching the thread-local event buffers;
-// any uncertain or rejected input falls back to the scanner so diagnostics are
-// unchanged. The direct validator is kept out of line so the single-document
-// fast path preserves its baseline code shape.
-inline constexpr std::size_t kTinyValidateLimit = 512;
+// Small and medium documents are dominated by stage-1 scratch setup and event
+// decoding rather than SIMD classification. A compact direct validator handles
+// complete documents up to this size without touching the thread-local event
+// buffers; any uncertain or rejected input falls back to the scanner so
+// diagnostics are unchanged. The direct validator is kept out of line so the
+// single-document fast path preserves its baseline code shape.
+inline constexpr std::size_t kTinyValidateLimit = std::size_t{1} << 20;
+
+// Bound direct-validator recursion independently of the configured maximum
+// depth. Inputs nested more deeply than this return fallback and are handled
+// by the stage-1/stage-2 and scanner paths, keeping stack usage small for
+// adversarial deeply nested documents while preserving exact diagnostics.
+inline constexpr std::size_t kTinyDirectMaxDepth = 256;
 
 enum class tiny_status : std::uint8_t { fallback, valid, whitespace_only };
 
@@ -306,7 +312,18 @@ class tiny_validator {
   }
 
  private:
-  void skip_whitespace() noexcept {
+  REFLECT_ALWAYS_INLINE static std::uint64_t string_stop_mask(
+      const char* data) noexcept {
+    const std::uint64_t word = scanner::detail::load_u64_fast(data);
+    const std::uint64_t special =
+        scanner::detail::string_special_high_bits(word);
+    const std::uint64_t diff = word ^ 0x2222222222222222ULL;
+    const std::uint64_t quotes =
+        (diff - 0x0101010101010101ULL) & ~diff & 0x8080808080808080ULL;
+    return special | quotes;
+  }
+
+  REFLECT_ALWAYS_INLINE void skip_whitespace() noexcept {
     while (pos_ < size_) {
       const char c = data_[pos_];
       if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
@@ -345,7 +362,7 @@ class tiny_validator {
     return false;
   }
 
-  bool parse_literal(std::string_view text) noexcept {
+  REFLECT_ALWAYS_INLINE bool parse_literal(std::string_view text) noexcept {
     if (size_ - pos_ < text.size()) {
       return false;
     }
@@ -358,7 +375,7 @@ class tiny_validator {
     return at_scalar_boundary();
   }
 
-  bool parse_number() noexcept {
+  REFLECT_ALWAYS_INLINE bool parse_number() noexcept {
     if (pos_ < size_ && data_[pos_] == '-') {
       ++pos_;
     }
@@ -406,7 +423,7 @@ class tiny_validator {
     return at_scalar_boundary();
   }
 
-  bool at_scalar_boundary() const noexcept {
+  REFLECT_ALWAYS_INLINE bool at_scalar_boundary() const noexcept {
     if (pos_ >= size_) {
       return true;
     }
@@ -419,15 +436,35 @@ class tiny_validator {
   bool parse_string() noexcept {
     ++pos_;
     while (pos_ < size_) {
+      while (pos_ + 32 <= size_) {
+        const std::uint64_t first =
+            string_stop_mask(data_ + pos_);
+        const std::uint64_t second =
+            string_stop_mask(data_ + pos_ + 8);
+        const std::uint64_t third =
+            string_stop_mask(data_ + pos_ + 16);
+        const std::uint64_t fourth =
+            string_stop_mask(data_ + pos_ + 24);
+        if ((first | second | third | fourth) == 0) {
+          pos_ += 32;
+          continue;
+        }
+        if (first != 0) {
+          pos_ += static_cast<std::size_t>(std::countr_zero(first)) / 8;
+        } else if (second != 0) {
+          pos_ += 8U +
+                  static_cast<std::size_t>(std::countr_zero(second)) / 8;
+        } else if (third != 0) {
+          pos_ += 16U +
+                  static_cast<std::size_t>(std::countr_zero(third)) / 8;
+        } else {
+          pos_ += 24U +
+                  static_cast<std::size_t>(std::countr_zero(fourth)) / 8;
+        }
+        break;
+      }
       while (pos_ + 8 <= size_) {
-        const std::uint64_t word =
-            scanner::detail::load_u64_fast(data_ + pos_);
-        const std::uint64_t specials =
-            scanner::detail::string_special_high_bits(word);
-        const std::uint64_t diff = word ^ 0x2222222222222222ULL;
-        const std::uint64_t quotes =
-            (diff - 0x0101010101010101ULL) & ~diff & 0x8080808080808080ULL;
-        const std::uint64_t stop = specials | quotes;
+        const std::uint64_t stop = string_stop_mask(data_ + pos_);
         if (stop == 0) {
           pos_ += 8;
           continue;
@@ -529,7 +566,7 @@ class tiny_validator {
   }
 
   bool parse_array(std::size_t depth) noexcept {
-    if (depth > max_depth_) {
+    if (depth > max_depth_ || depth > kTinyDirectMaxDepth) {
       return false;
     }
     ++pos_;
@@ -563,7 +600,7 @@ class tiny_validator {
   }
 
   bool parse_object(std::size_t depth) noexcept {
-    if (depth > max_depth_) {
+    if (depth > max_depth_ || depth > kTinyDirectMaxDepth) {
       return false;
     }
     ++pos_;
