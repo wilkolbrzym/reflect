@@ -33,6 +33,7 @@ target_sources(
     simd/test_simd_avx512.cpp
     scanner/test_scanner.cpp
     ondemand/test_ondemand.cpp
+    ondemand/test_ondemand_gap.cpp
     ondemand/test_lazy_scan.cpp
     stream/test_stream.cpp
     stream/test_validate.cpp
