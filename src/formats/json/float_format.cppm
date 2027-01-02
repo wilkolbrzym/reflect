@@ -1,7 +1,6 @@
 module;
 
 #include <bit>
-#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #if defined(__SSE2__)

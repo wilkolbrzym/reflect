@@ -18,7 +18,6 @@ module;
 #define REFLECT_UNLIKELY(condition) (condition)
 #endif
 
-#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <charconv>

@@ -44,8 +44,6 @@ measurements are recorded in [CHANGELOG.md](CHANGELOG.md),
   [#499](https://github.com/wilkolbrzym/reflect/issues/499).
 - Reflection metadata caching for compile time:
   [#497](https://github.com/wilkolbrzym/reflect/issues/497).
-- Compile-time include and import overhead:
-  [#500](https://github.com/wilkolbrzym/reflect/issues/500).
 
 ## CI and documentation
 
