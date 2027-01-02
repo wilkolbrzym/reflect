@@ -11,7 +11,6 @@ module;
 #include <expected>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -53,6 +52,14 @@ import reflect.simd;
 //   `scanner::detail::kMaxFastInput`), `scan` performs canonical eager
 //   validation up front and the cursor serves that canonical event stream.
 // - The input must outlive every `lazy_document` and `cursor` built from it.
+// - Chosen experimental accessor contract: `view::find_field`,
+//   `view::find_field_unordered`, and `view::at_index` return
+//   `engine::result<std::optional<view>>`; `view::count_elements()` is
+//   `noexcept` and returns `engine::result<std::size_t>`; and
+//   `lazy_document::root()` returns `engine::result<view>` after consuming the
+//   root event. `view::as_string()` is `noexcept` and returns an empty view on
+//   non-string values or decode allocation failure, while `view::get_string()`
+//   propagates `std::bad_alloc` on allocation failure.
 
 export namespace reflect::json::lazy {
 
@@ -470,8 +477,9 @@ class lazy_document {
   // canonical scanner error on failure and success otherwise.
   engine::result<void> validate() const;
 
-  // On-demand root view. Root event validation errors match the canonical
-  // scanner. The returned view borrows this document.
+  // On-demand root view. Consumes the root event from a fresh cursor; root
+  // event validation errors match the canonical scanner. The returned view
+  // borrows this document.
   engine::result<view> root() const noexcept;
 
   cursor walk() const noexcept;
@@ -1006,14 +1014,18 @@ class view {
   std::string_view raw() const noexcept;
   std::string_view raw_json() const noexcept { return raw(); }
   std::string_view raw_string() const noexcept;
-  // Allocation failures while decoding escaped strings propagate as
-  // std::bad_alloc; malformed string events are rejected before a view is
-  // produced, so a decode failure throws std::runtime_error defensively.
-  std::string_view as_string() const;
+  // Unchecked string access aligned with on-demand: noexcept, returning an
+  // empty view for non-strings, decode allocation failures, or defensive
+  // decode failures. Use get_string() when failure must be distinguished from
+  // an empty string.
+  std::string_view as_string() const noexcept;
   bool as_bool() const noexcept;
   std::int64_t as_int64() const noexcept;
   double as_double() const noexcept;
 
+  // Checked string access: non-strings and malformed escapes return the
+  // canonical diagnostics. Escaped-string decode allocation failures propagate
+  // as std::bad_alloc and are not converted to an empty view or error.
   engine::result<std::string_view> get_string() const;
   engine::result<std::int64_t> get_int64() const;
   engine::result<std::int32_t> get_int32() const;
@@ -1288,15 +1300,18 @@ inline std::string_view view::raw_string() const noexcept {
                               static_cast<std::size_t>(event_.end - event_.begin - 2));
 }
 
-inline std::string_view view::as_string() const {
+inline std::string_view view::as_string() const noexcept {
   if (!is_string()) {
     return {};
   }
-  engine::result<std::string_view> decoded = doc_->decoded_string(event_);
-  if (!decoded) {
-    throw std::runtime_error{decoded.error().message};
+  try {
+    engine::result<std::string_view> decoded = doc_->decoded_string(event_);
+    return decoded ? *decoded : std::string_view{};
+  } catch (const std::bad_alloc&) {
+    return {};
+  } catch (...) {
+    return {};
   }
-  return *decoded;
 }
 
 inline bool view::as_bool() const noexcept {

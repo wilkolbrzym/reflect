@@ -68,14 +68,8 @@ def relative(root: Path, path: Path) -> str:
 
 
 def code_text(text: str) -> str:
-    lines: list[str] = []
-    for line in text.splitlines():
-        stripped = line.lstrip()
-        if stripped.startswith("//"):
-            continue
-        code = line.split("//", 1)[0]
-        lines.append(code)
-    return "\n".join(lines)
+    """Return source text with comments removed without treating literals as comments."""
+    return strip_cpp_comments(text)
 
 
 def check_modules(root: Path, errors: list[str]) -> None:
@@ -660,10 +654,21 @@ def check_labels(root: Path, errors: list[str]) -> None:
         errors.append("label-guard workflow must enforce type: and area: labels")
 
 
+DETERMINISM_SOURCE_ROOTS = ("src", "runtime", "tools")
+DETERMINISM_SOURCE_SUFFIXES = (".cppm", ".cpp")
+
+
 def check_determinism(root: Path, errors: list[str]) -> None:
-    for path in sorted((root / "src").rglob("*.cppm")):
-        if not path.is_file():
+    sources: set[Path] = set()
+    for directory in DETERMINISM_SOURCE_ROOTS:
+        base = root / directory
+        if not base.is_dir():
             continue
+        for suffix in DETERMINISM_SOURCE_SUFFIXES:
+            for path in base.rglob(f"*{suffix}"):
+                if path.is_file():
+                    sources.add(path)
+    for path in sorted(sources, key=lambda item: relative(root, item)):
         code = code_text(read(path))
         for pattern, description in (
             (FORBIDDEN_ENTROPY_RE, "nondeterministic entropy/time API"),
